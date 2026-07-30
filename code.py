@@ -62,10 +62,28 @@ COLOR_CAL_FAIL = (255, 0, 0)
 # serial has a small cost and isn't needed once the state machine is trusted.
 DEBUG = True
 
+# On-board logging to a file, for runs with nothing plugged in to watch the
+# serial console (e.g. taped to a garage wall). Needs boot.py alongside this
+# file - see design doc "On-board logging". Every debug() call below writes
+# to LOG_PATH in addition to (or instead of) printing. If the filesystem
+# happens to still be computer-writable when this runs (boot.py's button
+# check went the other way, or boot.py is missing), the write just fails
+# silently - the state machine itself never depends on logging succeeding.
+# Fine for one evening's worth of testing; leaving this on indefinitely
+# would grow log.txt without bound and add unnecessary flash wear.
+LOG_TO_FILE = True
+LOG_PATH = "/log.txt"
+
 
 def debug(msg):
     if DEBUG:
         print(msg)
+    if LOG_TO_FILE:
+        try:
+            with open(LOG_PATH, "a") as f:
+                f.write("{:.1f} {}\n".format(time.monotonic(), msg))
+        except OSError:
+            pass  # filesystem is host-writable right now - nothing to do
 
 # ---------------------------------------------------------------------------
 # Non-volatile storage for the calibrated home distance.

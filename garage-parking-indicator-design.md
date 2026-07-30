@@ -229,6 +229,20 @@ As of 2026-07-30, every state and every edge in the diagram has been exercised o
 
 The one edge not yet exercised on hardware: calibrating with no valid target in range (the 3-red-blinks failure path). Low risk — the logic is simple and was already checked line by line during the diagram review — but not empirically confirmed the way everything else above now is.
 
+## On-board logging
+
+Real-garage testing means the device is taped to a wall with nothing plugged in to watch — `print()` debug output over serial is useless if there's no serial connection. Added `boot.py` and a small change to `code.py`'s existing `debug()` function so every debug line also gets written to a file on the board itself (`/log.txt`), not just printed.
+
+The mechanic here is a CircuitPython quirk worth understanding, not just copying: a connected computer and the running code can't both have write access to the CIRCUITPY drive at once. Normally the computer has it (so you can edit `code.py` by saving over USB) and the code itself can't write anything — trying to `open()` a file for writing from `code.py` without this in place raises a read-only filesystem error. `boot.py` runs once, before `code.py`, on every hard reset or power-up, and flips that: `storage.remount("/", readonly=False)` hands write access to the running code instead, so `debug()`'s file writes actually work. This makes the drive read-only *from the computer's side* while active — you can still see and copy files off it, you just can't edit or delete them until this is undone.
+
+To avoid getting permanently locked out of editing `code.py`, `boot.py` checks the calibration button at boot: held down at power-on or reset, it skips the remount and leaves the drive normally computer-writable. Not held — the ordinary case for an unattended test run — it hands write access to the code instead.
+
+**Getting the log back afterward is simpler than it sounds — for just reading it, no button trick needed.** Plug the board into a computer as usual. CIRCUITPY will mount read-only (from the computer's side) with `log.txt` sitting right on it — read-only doesn't mean invisible, you can open it or copy it off the drive normally, just not edit or delete it in that state. Drop the copy into this project folder and it's there for review.
+
+**Only if you also want to go back to editing `code.py`** does the button matter: with the board already connected to a computer, hold the calibration button down and, while still holding it, press the physical RESET button once, then release the calibration button after a second or two. That forces a hard reset with the button held, so `boot.py` takes the other branch and hands write access back to the computer.
+
+Two things worth knowing before leaving this running for anything longer than an evening: timestamps in `log.txt` are seconds since boot (`time.monotonic()`), not wall-clock time, since this board has no battery-backed real-time clock — fine for reading one session's relative timeline, useless for correlating across power cycles or days. And nothing here rotates or caps `log.txt` — it just keeps appending, across resets, until manually cleared. Fine for one evening's worth of arrivals and departures; would need real handling (size cap, rotation, or an explicit clear-on-boot) before this became a permanently-on feature.
+
 ## Next steps
 
 1. Bench-test with an actual car (or a stand-in object on a cart, moving at realistic speed) to validate the distance parameters and debounce timings in the doc above. The logic paths are now proven; the specific numbers (`TOLERANCE_MM`, `APPROACH_MARGIN_MM`, both debounce timers) are still starting guesses, not measurements, and desk testing has been running on a temporary `APPROACH_MARGIN_MM` override (800 mm) that needs to revert to the real garage value (1500 mm) first.

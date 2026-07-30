@@ -6,7 +6,7 @@ Originally scoped as a possible MakerWorld crowdsource project, and simpler than
 
 ## Status
 
-Phase 1 hardware bring-up is done: sensor is talking to the board over I2C, distance readings confirmed on the bench. The state machine (`code.py`) is written but not yet validated against a real car — that's the next milestone.
+Every state and edge in the state machine has been confirmed on real hardware through desk testing. Real-garage testing against an actual car is the current milestone — `code.py` can now log to an on-board file so it can run untethered, taped to a wall, with nothing plugged in to watch.
 
 See [`garage-parking-indicator-design.md`](garage-parking-indicator-design.md) for the full design doc: state machine, distance parameters, power strategy trade-offs, and a running bring-up/troubleshooting log. That doc is the source of truth for how and why this thing works the way it does — this README is just the front door.
 
@@ -28,7 +28,8 @@ No breadboard, no soldering, no external LEDs or button yet — everything in ph
 ## Repo contents
 
 - `garage-parking-indicator-design.md` — the design doc. State machine, parameters, power strategy, bring-up notes, troubleshooting log.
-- `code.py` — the state machine, written for CircuitPython. First draft; hasn't been run against real car behavior yet.
+- `code.py` — the state machine, written for CircuitPython. Bench-validated; real-garage testing in progress.
+- `boot.py` — enables on-board logging to `log.txt` for runs with no computer attached. See design doc "On-board logging" for how it works and how to get the log back out.
 - `bench_test.py` — minimal hardware smoke test. Confirms the sensor answers over the STEMMA QT bus and prints distance readings, with no state machine logic. Run this before `code.py` on any new board to isolate hardware problems from logic problems.
 - `.gitignore` — excludes firmware binaries, compiled libraries, `settings.toml`, and the usual OS/editor cruft.
 
