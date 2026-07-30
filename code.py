@@ -30,7 +30,12 @@ import neopixel
 # bench once real distance traces are logged.
 # ---------------------------------------------------------------------------
 TOLERANCE_MM = 75  # +/- around home = "correct" zone
-APPROACH_MARGIN_MM = 1500  # how far out "approaching" starts, beyond home
+APPROACH_MARGIN_MM = 800  # how far out "approaching" starts, beyond home
+# TEMPORARY bench-test override: real garage value is 1500 (~1.5 m). Dropped
+# to 800 so EMPTY_IDLE/APPROACHING are reachable on a desk with a low ceiling
+# in the way - the sensor can't read past whatever's physically overhead, so
+# the old threshold of home + 1500 was unreachable indoors. Revert to 1500
+# (or re-tune from an actual garage trace) before testing against a real car.
 SETTLE_DEBOUNCE_S = 1.5  # must hold inside tolerance this long to call it CORRECT
 DEPART_DEBOUNCE_S = 1.0  # must hold outside approach zone this long to call it EMPTY
 CAL_HOLD_S = 2.0  # button hold time to trigger calibration

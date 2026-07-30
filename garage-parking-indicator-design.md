@@ -102,7 +102,7 @@ The key trick, and the reason this doesn't need velocity sensing or anything fan
 
 - **Home distance** (`D_home`): set by calibration.
 - **Tolerance band**: ± 75 mm around `D_home`. This is the `CORRECT` zone.
-- **Approach threshold**: `D_home` + 1.5 m. Anything closer than this, when the bay was empty, counts as an arrival in progress. This needs tuning against actual garage depth — a shallow bay may need a smaller margin.
+- **Approach threshold**: `D_home` + 1.5 m (real garage value). Anything closer than this, when the bay was empty, counts as an arrival in progress. This needs tuning against actual garage depth — a shallow bay may need a smaller margin. **Currently overridden to `D_home` + 800 mm in `code.py` for bench testing** — a real garage-depth reading of 1.5 m past home doesn't fit under an indoor ceiling, so `EMPTY_IDLE`/`APPROACHING` were unreachable at the real value. Revert to 1500 before testing against an actual car.
 - **Settle debounce**: distance must stay inside the tolerance band for 1.5 seconds before declaring `CORRECT`. Avoids flicker from a car still creeping or from sensor noise at the boundary.
 - **Departure debounce**: distance must stay outside the approach threshold for 1 second before declaring `EMPTY_IDLE`. Avoids a false "gone" from a single bad reading.
 - **Calibration hold time**: 2 seconds.
