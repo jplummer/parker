@@ -1,6 +1,6 @@
 # Garage Parking Indicator — Design Doc
 
-Status: phase 1 hardware bring-up done, state machine running on real hardware, two bugs found and fixed via bench testing
+Status: every state and edge in the diagram confirmed on real hardware except the calibration-failure branch. Distance parameters still unvalidated against a real car — desk testing runs on a temporary APPROACH_MARGIN_MM override (800 mm, real value 1500 mm).
 Last updated: 2026-07-30
 
 ## Project brief
@@ -185,10 +185,20 @@ Not designed further than this — no new state, no tuned threshold, no code —
 - Important gotcha: the STEMMA QT connector is a **second, separate I2C bus** (`SCL1`/`SDA1`), not the same as the `board.SCL`/`board.SDA` header pins. `board.STEMMA_I2C()` addresses the right one. Don't wire anything to the SCL/SDA header pads expecting it to talk to the STEMMA QT sensor — it won't.
 - The GPIO0 "boot" button is confirmed reusable as a plain input-with-pullup after boot. Confirmed via REPL (`import board; print(dir(board))`) that the correct constant on this board is `board.BUTTON` — `code.py` already uses it.
 
+## Bench validation status
+
+As of 2026-07-30, every state and every edge in the diagram has been exercised on real hardware and matched expected behavior, cross-checked against serial logs line by line:
+
+- `EMPTY_IDLE → APPROACHING`, and `APPROACHING → EMPTY_IDLE` (backing out before arriving, no indication)
+- `APPROACHING → CORRECT` by settling directly in the tolerance band — timed at roughly 1.65 s of continuous in-band readings before firing, consistent with `SETTLE_DEBOUNCE_S` (1.5 s)
+- `APPROACHING → TOO_CLOSE`, and both recoveries out of it (`TOO_CLOSE → CORRECT`, `TOO_CLOSE → EMPTY_IDLE`)
+- `PARKED_IDLE → LEAVING`, `LEAVING → CORRECT` (settled back into place), `LEAVING → EMPTY_IDLE` (real departure, timed at the `DEPART_DEBOUNCE_S` 1 s mark), and `LEAVING → TOO_CLOSE` (nudged closer instead of driven out — the fix from this session)
+- `CORRECT → PARKED_IDLE` acknowledgment and drop to idle
+
+The one edge not yet exercised on hardware: calibrating with no valid target in range (the 3-red-blinks failure path). Low risk — the logic is simple and was already checked line by line during the diagram review — but not empirically confirmed the way everything else above now is.
+
 ## Next steps
 
-1. `bench_test.py` in this same folder is a minimal hardware smoke test — just confirms the VL53L1X answers over the STEMMA QT bus and prints a distance reading once a second, no state machine. Run this first.
-2. `code.py` is the first-draft state machine. **Not yet run on real hardware.** Once `bench_test.py` confirms the sensor is talking, install `adafruit_vl53l1x` and `neopixel` to CIRCUITPY/lib (`circup install adafruit_vl53l1x neopixel` is the easy path), confirm the button pin name per above, then load `code.py`.
-3. Bench-test with an actual car (or a stand-in object on a cart) to validate the distance parameters and debounce timings in the doc above — they're starting guesses, not measurements.
-4. Measure real current draw in each state to inform the power source decision.
-5. Scope the converging-LED-array display as its own design task.
+1. Bench-test with an actual car (or a stand-in object on a cart, moving at realistic speed) to validate the distance parameters and debounce timings in the doc above. The logic paths are now proven; the specific numbers (`TOLERANCE_MM`, `APPROACH_MARGIN_MM`, both debounce timers) are still starting guesses, not measurements, and desk testing has been running on a temporary `APPROACH_MARGIN_MM` override (800 mm) that needs to revert to the real garage value (1500 mm) first.
+2. Measure real current draw in each state to inform the power source decision.
+3. Scope the converging-LED-array display as its own design task.
