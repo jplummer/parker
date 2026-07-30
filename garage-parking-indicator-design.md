@@ -1,6 +1,6 @@
 # Garage Parking Indicator — Design Doc
 
-Status: every state and edge in the diagram confirmed on real hardware except the calibration-failure branch. Distance parameters still unvalidated against a real car — desk testing runs on a temporary APPROACH_MARGIN_MM override (800 mm, real value 1500 mm).
+Status: every state and edge in the diagram confirmed on real hardware except the calibration-failure branch. `APPROACH_MARGIN_MM` reverted to the real 1500 mm value ahead of tonight's real-garage test. Power budget analysis below found the current architecture won't hit a quarter on 2xAAA — see Power budget.
 Last updated: 2026-07-30
 
 ## Project brief
@@ -102,7 +102,7 @@ The key trick, and the reason this doesn't need velocity sensing or anything fan
 
 - **Home distance** (`D_home`): set by calibration.
 - **Tolerance band**: ± 75 mm around `D_home`. This is the `CORRECT` zone.
-- **Approach threshold**: `D_home` + 1.5 m (real garage value). Anything closer than this, when the bay was empty, counts as an arrival in progress. This needs tuning against actual garage depth — a shallow bay may need a smaller margin. **Currently overridden to `D_home` + 800 mm in `code.py` for bench testing** — a real garage-depth reading of 1.5 m past home doesn't fit under an indoor ceiling, so `EMPTY_IDLE`/`APPROACHING` were unreachable at the real value. Revert to 1500 before testing against an actual car.
+- **Approach threshold**: `D_home` + 1.5 m. Anything closer than this, when the bay was empty, counts as an arrival in progress. This needs tuning against actual garage depth — a shallow bay may need a smaller margin. (Was temporarily overridden to 800 mm for desk testing, since a real garage-depth 1.5 m reading doesn't fit under an indoor ceiling — reverted to 1500 for tonight's real-garage test.)
 - **Settle debounce**: distance must stay inside the tolerance band for 1.5 seconds before declaring `CORRECT`. Avoids flicker from a car still creeping or from sensor noise at the boundary.
 - **Departure debounce**: distance must stay outside the approach threshold for 1 second before declaring `EMPTY_IDLE`. Avoids a false "gone" from a single bad reading.
 - **Calibration hold time**: 2 seconds.
@@ -147,12 +147,43 @@ Correction to the first draft of this doc: this needs CircuitPython's **light sl
 
 Recommendation: **build phase 1 on Option B.** It matches the "STEMMA QT cable only, no soldering" constraint that a kit will need anyway, and it's simpler to get right first. If bench testing shows the battery life isn't good enough, revisit Option A as a deliberate power upgrade, and decide then whether the extra wire is worth it or whether a different sensor breakout with GPIO1 broken out to a second STEMMA QT connector exists.
 
+That "if" arrived sooner than expected — see the power budget below, worked out ahead of a stated target of 10 arrival/departure pairs a day for a quarter on 2xAAA.
+
+### Power budget: does a quarter on 2xAAA hold up?
+
+Ran the actual numbers rather than assume. Two problems, one much bigger than the other.
+
+**This board isn't really built for 2xAAA in the first place.** The QT Py S3 (2MB PSRAM, product 5700) has no onboard battery connector — Adafruit's docs point to soldering pads on the back, or adding their LiIon/LiPoly Charger BFF, and that add-on is built for a 3.7V/4.2V lithium cell, not a pair of AAAs sitting at 3V nominal and sinking toward 1.6V total as they discharge. Running raw AAAs into a LiPo-oriented charge path isn't something to assume just works. Worth checking the charger BFF's actual input spec, planning for a small boost converter, or reconsidering the cell chemistry, before this goes any further.
+
+**The bigger problem: the code never turns the sensor off.** `vl53.start_ranging()` is called once at the top of `code.py` and never stopped — the VL53L1X keeps actively ranging in the background continuously, no matter how rarely the code actually reads a result. ST's own datasheet puts active ranging current at 16–18 mA continuous, peaking to 40 mA. Left running around the clock, that alone comes to:
+
+16 mA × 24 h × 90 days ≈ 34,560 mAh
+
+A pair of AAA cells holds roughly 1,000–1,200 mAh. At that draw, two AAAs go flat in about two and a half to three days, not a quarter — regardless of anything the MCU is doing. This is the dominant cost by a wide margin, a direct consequence of never calling `stop_ranging()` between polls, and it would need fixing before any of the rest of this matters.
+
+Fixing that — ranging only for the ~100–150 ms needed for one valid reading, sensor off between polls — still doesn't get there alone. The MCU side is also too hungry for this budget: light sleep on this chip family runs around 2 mA continuously (measured on the closely-related Metro ESP32-S3; QT Py S3-specific numbers aren't published, but the same SoC should land in the same range). Over 90 days:
+
+2 mA × 2,160 h = 4,320 mAh
+
+— several times a 2xAAA budget on its own, before the sensor or the LED or any active tracking time is added in. Hitting a 90-day-on-2xAAA target needs the average draw across a full day under roughly 400–500 µA; light sleep's own baseline alone runs four to five times that.
+
+That points back to Option A — the sensor's own autonomous interrupt mode, MCU in true deep sleep throughout — as close to a requirement if 2xAAA and a quarter are both hard constraints, not just a nice-to-have upgrade. Option A's combined idle draw was estimated earlier in this section at roughly 150 µA, comfortably inside budget, but it needs the extra wire from the sensor's GPIO1 pin this doc has been deferring specifically to keep the no-solder goal.
+
+Worth being honest about the active-time cost too, not just the idle baseline: at 10 arrival/departure pairs a day (20 transition events), even a generous minute of fully-awake active time per event — sensor ranging, MCU polling every 150 ms, LED lit — at something like 20–25 mA works out to roughly 8 mAh a day, or about 750 mAh over a quarter. That's most of a 2xAAA budget from the visible parts of the day alone, independent of whatever the idle baseline turns out to be. Worth measuring for real once there's a way to isolate it, rather than assuming it's a rounding error next to idle cost.
+
+**Bottom line: ten arrival/departure pairs a day for a quarter on 2xAAA isn't doable as this is currently built — not by a small margin, by one to two orders of magnitude, and the sensor's always-on ranging is the single biggest reason why.** Getting there for real means picking one of: Option A's interrupt-driven autonomous mode (accepting the extra wire), a rechargeable LiPo through the Charger BFF (what the board is actually designed around), wall power for anything that isn't meant to be battery-portable, or relaxing the quarter/2xAAA target itself. None of this blocks tonight's test — tonight validates the state machine on (presumably) USB power, not the power budget. This is a decision for before phase 2, not tonight.
+
+Sources:
+- VL53L1X active ranging current (16–18 mA typical, ~40 mA peak): [Pololu VL53L1X datasheet](https://www.pololu.com/file/0J1506/vl53l1x.pdf); also summarized in the [Soldered VL53L1X datasheet](https://www.mouser.com/catalog/specsheets/Soldered_11-24-2025_vl53l1x-tof-laser-distance-sensor.pdf).
+- QT Py S3 has no onboard battery connector; the LiIon/LiPoly Charger BFF add-on is built for 3.7V/4.2V LiPo cells: [Adafruit LiIon or LiPoly Charger BFF for QT Py, Overview](https://learn.adafruit.com/adafruit-qt-py-charger-bff/overview), [product page](https://www.adafruit.com/product/5397).
+- ESP32-S3-family light/deep sleep current: [Adafruit Metro ESP32-S3, Low Power Usage](https://learn.adafruit.com/adafruit-metro-esp32-s3/low-power-usage) (~2 mA light sleep, <500 µA deep sleep); other QT Py boards on related ESP32 silicon ranged 290 µA–2 mA light sleep, 8–500 µA deep sleep, per [Adafruit QT Py ESP32-C3, Low Power Usage](https://learn.adafruit.com/adafruit-qt-py-esp32-c3-wifi-dev-board/low-power-usage) and [Adafruit QT Py ESP32 Pico, Low Power Usage](https://learn.adafruit.com/adafruit-qt-py-esp32-pico/low-power-usage).
+
 ## Open questions
 
 - Real garage bay depth and sensor mount position — needed to set the approach threshold sensibly, and to pick the VL53L1X distance mode (short/medium/long) and timing budget that covers the actual range needed without wasting power on unnecessary accuracy.
 - Whether the VL53L1X STEMMA QT breakout ships with GPIO1/XSHUT header pins pre-soldered, in case Option A becomes necessary later.
 - Confirmed, not open anymore: a false target — a person walking through, a bicycle leaned against the wall — needs no special handling. See "Future considerations" below.
-- Power source decision (wall wart / battery / rechargeable) is blocked on real current measurements from the state machine above.
+- Power source decision (wall wart / battery / rechargeable): the datasheet-based estimate in "Power budget" above says 2xAAA can't hit a 10-pairs-a-day, one-quarter target as currently built — needs either Option A (autonomous sensor + deep sleep), a rechargeable LiPo via the Charger BFF, or a relaxed target. Still needs real measured current draw to replace the datasheet estimates before committing either way.
 - Sensor mount orientation (facing the door vs. facing something else) — see "Future considerations" below.
 
 ## Future considerations: sensor mount orientation
