@@ -38,6 +38,7 @@ APPROACH_MARGIN_MM = 1500  # how far out "approaching" starts, beyond home
 SETTLE_DEBOUNCE_S = 1.5  # must hold inside tolerance this long to call it CORRECT
 DEPART_DEBOUNCE_S = 1.0  # must hold outside approach zone this long to call it EMPTY
 CAL_HOLD_S = 2.0  # button hold time to trigger calibration
+CORRECT_HOLD_S = 5.0  # how long the green acknowledgment stays lit before going quiet
 
 IDLE_POLL_S = 1.0  # how often we wake to check distance while idle
 ACTIVE_POLL_S = 0.15  # how often we sample while actively tracking a car
@@ -263,7 +264,7 @@ def run():
 
         elif state == STATE_CORRECT:
             show_color(COLOR_CORRECT)
-            time.sleep(1.0)  # brief acknowledgment before going quiet
+            time.sleep(CORRECT_HOLD_S)  # give the driver time to actually see it
             show_color(COLOR_OFF)
             state = STATE_PARKED_IDLE
             debug("-> PARKED_IDLE")
