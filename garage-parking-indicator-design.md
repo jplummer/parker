@@ -45,7 +45,7 @@ No breadboard, no external LEDs, no external button. This is the smallest possib
 | `APPROACHING` | Something has entered the near zone and distance is decreasing toward home. | MCU awake, sensor polled fast, live feedback. |
 | `CORRECT` | Distance has settled inside the tolerance band around home. | MCU awake briefly to confirm and acknowledge, then drops to `PARKED_IDLE`. |
 | `TOO_CLOSE` | Distance has passed home and kept closing — car has overshot, sitting closer to the sensor than the calibrated spot. | MCU awake, sensor polled fast, alert feedback, stays awake until resolved. |
-| `LEAVING` | Distance is opening up from a parked or too-far position. | Awake but polls at the same 1 Hz idle cadence, not the fast 150ms rate — no indication shown, drops to `EMPTY_IDLE` or recovers to `CORRECT` once clear. |
+| `LEAVING` | Distance has left the tolerance band around home, in either direction. | Awake but polls at the same 1 Hz idle cadence, not the fast 150ms rate — no indication shown, drops to `EMPTY_IDLE`, recovers to `CORRECT` if it settles back in tolerance, or moves to `TOO_CLOSE` if it's actually gotten closer instead of leaving. |
 | Setting distance | Button long-press while a valid target is in range. Not a peer `state` value in code — it's a function call that runs synchronously from inside whichever state was active, then returns. | MCU awake, brief. Success: saves, 3 green blinks, forces `PARKED_IDLE`. Failure (no valid target): 3 red blinks, no save, returns to whatever state it was already in. |
 
 ### State diagram
@@ -67,6 +67,7 @@ stateDiagram-v2
     PARKED_IDLE --> LEAVING: distance exits tolerance band
     LEAVING --> EMPTY_IDLE: distance exceeds approach threshold
     LEAVING --> CORRECT: distance re-enters tolerance band
+    LEAVING --> TOO_CLOSE: distance gets closer instead of farther
 
     EMPTY_IDLE --> SettingDistance: button long-press
     PARKED_IDLE --> SettingDistance: button long-press
@@ -87,9 +88,11 @@ From `APPROACHING`: if distance keeps decreasing and settles within the toleranc
 
 Renamed from `TOO_FAR` to `TOO_CLOSE`: the old name described the driver's frame of reference (pulled too far into the garage), but the state itself is defined purely by the sensor's reading — distance has gotten *closer* to the sensor than the calibrated spot. `TOO_FAR` reads backwards next to a distance value that's shrinking. `TOO_CLOSE` matches what the number is actually doing, and stays correct no matter which way the device ends up mounted.
 
-From `PARKED_IDLE`: the sensor watches for distance leaving the tolerance band. When it does, wake into `LEAVING`. Show nothing — a departing car doesn't need approach or overshoot feedback, those only make sense for an arrival. Stay in `LEAVING`, unlit, until distance exceeds the approach threshold, then drop to `EMPTY_IDLE` — unless distance re-enters the tolerance band first, in which case recover straight to `CORRECT`.
+From `PARKED_IDLE`: the sensor watches for distance leaving the tolerance band. When it does, wake into `LEAVING`. Show nothing — a departing car doesn't need approach or overshoot feedback, those only make sense for an arrival. Stay in `LEAVING`, unlit, until distance exceeds the approach threshold, then drop to `EMPTY_IDLE` — unless distance re-enters the tolerance band first, in which case recover straight to `CORRECT` — or unless distance has actually gotten *closer* instead of farther, in which case go to `TOO_CLOSE`.
 
 Bench-testing caught a real bug in the first draft here: `LEAVING` only checked for the distance exceeding the approach threshold, with no path back to `CORRECT`. A car (or a hand, on the bench) that drifts out of tolerance and settles back into place — without ever crossing the much larger approach threshold — got stuck showing nothing indefinitely, because the only way out of `LEAVING` was a departure that was never actually happening. Fixed by checking `in_tolerance` first, same pattern already used in `TOO_CLOSE`.
+
+A second, related gap surfaced while working out a desk-test protocol: even after that fix, `LEAVING` still had no near-side exit at all. If a car (or a test object) that was already correctly parked gets nudged *closer* instead of driven out — someone bumps it, or the bench equivalent of touching the sensor while `PARKED_IDLE` — `PARKED_IDLE` correctly notices it's out of tolerance and wakes into `LEAVING`, but `LEAVING` only knew how to recognize "back in tolerance" or "gone past the approach threshold." Getting closer satisfies neither, so it just sat there, unlit and silent, no matter how close the object got. This is exactly the same overshoot `TOO_CLOSE` already exists to catch when arriving via `APPROACHING` — it just needed the identical check added to `LEAVING`, so overshoot is caught the same way regardless of which idle state you started from. Fixed by adding the same `d < home_mm - TOLERANCE_MM` check already used in `APPROACHING`.
 
 From `TOO_CLOSE`: if the driver corrects and distance moves back into the tolerance band, go to `CORRECT`. If they give up and back out past the approach threshold, go to `EMPTY_IDLE`, same as any other departure.
 
@@ -110,9 +113,27 @@ None of these are validated yet — they're reasonable starting guesses, not mea
 
 ### Calibration
 
-Button long-press while the car is parked where you want it. On release after the hold threshold, read the current distance, validate it's a real in-range reading (30 mm–4,000 mm, not a "no target" result), store it as `D_home` in non-volatile memory so it survives power loss, and acknowledge with the NeoPixel — a short green flash sequence for now, standing in for whatever the final acknowledgment looks like on the real display. If the reading is invalid (no target in range), skip the save and flash a different color to signal the calibration didn't take.
+Button long-press while the car is parked where you want it. On release after the hold threshold, read the current distance, validate it's a real in-range reading, store it as `D_home` in non-volatile memory so it survives power loss, and acknowledge with the NeoPixel — a short green flash sequence for now, standing in for whatever the final acknowledgment looks like on the real display. If the reading is invalid (no target in range), skip the save and flash a different color to signal the calibration didn't take.
+
+What "invalid" actually means, as implemented: purely whether the VL53L1X library itself reports a target (`vl53.distance` returning something) or not (`None`). There's no separate numeric check against the sensor's rated 30 mm–4,000 mm range anywhere in the code — this doc previously implied one existed and that was overstating things. In practice that means the button will happily calibrate against anything solid in the sensor's field of view: the garage door, a parked bike, a wall. That's fine — it's the person's call what "correct" means for their own garage — but it does mean the device trusts the library's own in-range/out-of-range judgment completely, with no independent sanity check on the number it gets back.
 
 Second bug the diagram review caught: the function that runs this used to report success back to the main loop regardless of whether the save actually happened — a failed attempt (no target in range) still forced a jump to `PARKED_IDLE`. On a first-ever calibration attempt that failed, that meant landing in `PARKED_IDLE` with `D_home` still unset, and the very next distance comparison would have crashed. Fixed: it now only reports success when a distance was actually saved; a failed attempt returns to whatever state it was called from, unchanged.
+
+### Desk test protocol
+
+The default distance parameters (75 mm tolerance, a 1.5 m approach margin) are sized for a real garage bay, not a desk. Two things trip people up if you skip straight to poking the sensor with a finger: touching the lens directly usually falls inside the VL53L1X's own optical crosstalk zone (roughly the first 40 mm), where it's prone to reporting no target at all rather than a small valid number — so "touching the sensor" can look identical to "nothing there" from the code's point of view. And whichever idle state you happen to boot into determines what a sudden close reading even means: from `PARKED_IDLE` it reads as leaving, not overshooting, and — before the `LEAVING` → `TOO_CLOSE` fix above — had no way to show anything for it at all.
+
+A repeatable sequence that exercises every state on a desk or in a hallway:
+
+1. Use a flat, rigid target — a book or a piece of cardboard held perpendicular to the beam — instead of a finger. More consistent return signal, and it won't drift into the crosstalk zone by accident.
+2. Confirm `DEBUG = True` in `code.py` and watch the serial console throughout. Every transition should print a `-> STATE` line; if nothing prints, nothing changed, regardless of what the LED is doing.
+3. Calibrate at a desk-friendly distance rather than reusing whatever `D_home` is already saved. Hold the target steady around 250–300 mm from the sensor, long-press the button, confirm the three green blinks and a `calibrated: home_mm=...` line in the log.
+4. Move the target away — comfortably past `home_mm + APPROACH_MARGIN_MM` (past roughly 1.8–1.9 m, with the default margin) — and confirm the log shows `EMPTY_IDLE` with readings outside approach range. A hallway or open room helps here; the stock approach margin doesn't fit on top of most desks. Temporarily shrinking `APPROACH_MARGIN_MM` (to, say, 300 mm) for bench purposes is a reasonable shortcut if you don't have the throw distance and don't mind editing constants back afterward.
+5. Move the target inward in one continuous motion, watching the log the whole time. Confirm `-> APPROACHING` fires once you cross the approach threshold.
+6. Keep moving inward through the tolerance band without pausing there long enough to settle (faster than `SETTLE_DEBOUNCE_S`, 1.5 s by default) and on past `TOLERANCE_MM` beyond home on the near side. Confirm `-> TOO_CLOSE` and a red LED. This is the only route into `TOO_CLOSE` that existed before today's fix — reachable only by arriving via `APPROACHING`, never by starting from `PARKED_IDLE` and simply pushing closer.
+7. Move the target back into the tolerance band and hold. Confirm `-> CORRECT (corrected from too close)`, green LED, then automatic drop to `PARKED_IDLE` about a second later.
+8. Now test the fix from the other direction: with `home_mm` still set from step 3 and the device sitting in `PARKED_IDLE`, push the target closer than `TOLERANCE_MM` past home without ever backing it away first. Confirm the log shows `-> LEAVING` immediately followed by `-> TOO_CLOSE (nudged closer instead of leaving)`, and the LED goes red. Before the fix in this session, this step showed nothing at all — no color, and the log would just sit in `LEAVING` no matter how close the target got.
+9. Finally, confirm the ordinary departure path still works: from `PARKED_IDLE`, move the target away steadily, past the approach threshold, and hold it there past `DEPART_DEBOUNCE_S` (1 s). Confirm `-> LEAVING` then `-> EMPTY_IDLE`, unlit throughout.
 
 ### Power strategy — open question
 

@@ -299,6 +299,18 @@ def run():
                     state = STATE_CORRECT
                     debug("-> CORRECT (back in position)")
                     break
+                if d is not None and d < home_mm - TOLERANCE_MM:
+                    # Someone nudged an already-parked car closer instead
+                    # of driving it out - the same overshoot TOO_CLOSE
+                    # already handles when arriving via APPROACHING, just
+                    # reached from PARKED_IDLE instead. Without this check
+                    # LEAVING has no near-side exit at all: it only knows
+                    # "back in tolerance" and "gone past the approach
+                    # threshold," so getting closer just sits here unlit
+                    # and silent, forever, however close the object gets.
+                    state = STATE_TOO_CLOSE
+                    debug("-> TOO_CLOSE (nudged closer instead of leaving)")
+                    break
                 if not within_approach(d, home_mm):
                     if depart_start is None:
                         depart_start = time.monotonic()
