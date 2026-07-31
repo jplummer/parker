@@ -4,10 +4,13 @@
 # See garage-parking-indicator-design.md for the full design rationale.
 #
 # STATUS: running on real hardware. board.STEMMA_I2C() / board.NEOPIXEL /
-# board.BUTTON pin names confirmed against the QT Py S3. Two real bugs found
-# and fixed via bench testing so far - see design doc Transitions section for
-# both: LEAVING getting stuck with no path back to CORRECT, and a calibration
-# failure being reported as success. Distance parameters below are still
+# board.BUTTON pin names confirmed against the QT Py S3. See design doc
+# Transitions section for the bug history: LEAVING getting stuck with no
+# path back to CORRECT, a calibration failure being reported as success,
+# and (2026-07-31, NOT YET RE-TESTED on hardware) a noise-oscillation fix
+# adding debounce before PARKED_IDLE -> LEAVING and before every path into
+# CORRECT, plus a rework of CORRECT itself to keep sensing during its
+# green-hold instead of a blind sleep. Distance parameters below are still
 # unvalidated starting guesses pending real car testing.
 #
 # Needs these libraries in CIRCUITPY/lib:
@@ -37,6 +40,7 @@ APPROACH_MARGIN_MM = 1500  # how far out "approaching" starts, beyond home
 # real-garage test and is still the starting-guess value pending real data.
 SETTLE_DEBOUNCE_S = 1.5  # must hold inside tolerance this long to call it CORRECT
 DEPART_DEBOUNCE_S = 1.0  # must hold outside approach zone this long to call it EMPTY
+PARKED_EXIT_DEBOUNCE_S = 2.0  # must hold out of tolerance this long before leaving PARKED_IDLE
 CAL_HOLD_S = 2.0  # button hold time to trigger calibration
 CORRECT_HOLD_S = 5.0  # how long the green acknowledgment stays lit before going quiet
 
@@ -84,6 +88,38 @@ def debug(msg):
                 f.write("{:.1f} {}\n".format(time.monotonic(), msg))
         except OSError:
             pass  # filesystem is host-writable right now - nothing to do
+
+
+# Per-reading log throttling for the slow, potentially long-lived states
+# (EMPTY_IDLE, PARKED_IDLE, LEAVING). Logging every single 1Hz reading is
+# fine for a bench session but would fill log.txt with thousands of
+# near-identical lines over a day of a car just sitting there correctly
+# parked - a real problem once the device has to run for days between
+# bench visits. State transitions (every "-> STATE" debug() call) are
+# NOT throttled - those are the rare, always-worth-keeping events. This
+# only throttles the routine "still here, reading is X" lines, and it
+# throttles by *value*, not just by clock: any real change in the
+# reading - which is exactly what an oscillation or noise event looks
+# like - still logs immediately, so nothing interesting gets lost.
+READING_LOG_INTERVAL_S = 30  # log an unchanged idle reading at least this often
+READING_LOG_DELTA_MM = 20  # ...or immediately, if it moved at least this much
+
+_last_logged_reading = "unset"  # sentinel, distinct from a real None reading
+_last_logged_reading_time = 0.0
+
+
+def log_reading(label, d):
+    global _last_logged_reading, _last_logged_reading_time
+    now = time.monotonic()
+    if _last_logged_reading == "unset" or _last_logged_reading is None or d is None:
+        changed = d != _last_logged_reading
+    else:
+        changed = abs(d - _last_logged_reading) >= READING_LOG_DELTA_MM
+    stale = (now - _last_logged_reading_time) >= READING_LOG_INTERVAL_S
+    if changed or stale:
+        debug("{} d={}".format(label, d))
+        _last_logged_reading = d
+        _last_logged_reading_time = now
 
 # ---------------------------------------------------------------------------
 # Non-volatile storage for the calibrated home distance.
@@ -232,7 +268,7 @@ def run():
                 light_sleep(IDLE_POLL_S)
                 continue
             d = read_distance_mm()
-            debug("EMPTY_IDLE d={}".format(d))
+            log_reading("EMPTY_IDLE", d)
             if within_approach(d, home_mm):
                 state = STATE_APPROACHING
                 debug("-> APPROACHING")
@@ -241,12 +277,33 @@ def run():
 
         elif state == STATE_PARKED_IDLE:
             d = read_distance_mm()
-            debug("PARKED_IDLE d={}".format(d))
-            if not in_tolerance(d, home_mm):
-                state = STATE_LEAVING
-                debug("-> LEAVING")
-            else:
+            log_reading("PARKED_IDLE", d)
+            if in_tolerance(d, home_mm):
                 light_sleep(IDLE_POLL_S)
+            else:
+                # A single out-of-tolerance reading isn't enough to call
+                # this a real departure. Bench testing after switching to
+                # a scratch enclosure showed CORRECT and TOO_CLOSE
+                # oscillating with the car sitting completely still -
+                # traced to this exact spot reacting to one noisy sample
+                # instead of a confirmed change. Require the deviation to
+                # hold for PARKED_EXIT_DEBOUNCE_S before committing to
+                # LEAVING; a lone blip just falls back to normal parked
+                # polling instead.
+                debug("PARKED_IDLE out of tolerance, confirming: d={}".format(d))
+                leave_start = time.monotonic()
+                still_out = True
+                while time.monotonic() - leave_start < PARKED_EXIT_DEBOUNCE_S:
+                    time.sleep(IDLE_POLL_S)
+                    d = read_distance_mm()
+                    debug("PARKED_IDLE confirm d={}".format(d))
+                    if in_tolerance(d, home_mm):
+                        still_out = False
+                        break
+                if still_out:
+                    state = STATE_LEAVING
+                    debug("-> LEAVING")
+                # else: false alarm, loop back around to normal PARKED_IDLE polling
 
         elif state == STATE_APPROACHING:
             show_color(COLOR_APPROACH)
@@ -281,14 +338,50 @@ def run():
                 time.sleep(ACTIVE_POLL_S)
 
         elif state == STATE_CORRECT:
+            # Show green for CORRECT_HOLD_S so the driver has time to
+            # actually see it - but keep sensing throughout instead of
+            # blindly sleeping. The old version did a flat time.sleep()
+            # here with no reads at all, so if the car kept moving (or a
+            # noisy reading kept it oscillating) the display just froze
+            # for the full hold and only reacted a beat late, from
+            # PARKED_IDLE, afterward. Now a confirmed real change (same
+            # DEPART_DEBOUNCE_S confirmation used elsewhere) cuts the
+            # acknowledgment short and goes straight to what's actually
+            # happening, rather than finishing the green flash first.
             show_color(COLOR_CORRECT)
-            time.sleep(CORRECT_HOLD_S)  # give the driver time to actually see it
+            correct_start = time.monotonic()
+            leave_start = None
+            next_state = STATE_PARKED_IDLE
+            while time.monotonic() - correct_start < CORRECT_HOLD_S:
+                if button_pressed():
+                    break
+                d = read_distance_mm()
+                debug("CORRECT d={}".format(d))
+                if in_tolerance(d, home_mm):
+                    leave_start = None  # still settled, keep the hold going
+                else:
+                    if leave_start is None:
+                        leave_start = time.monotonic()
+                    elif time.monotonic() - leave_start >= DEPART_DEBOUNCE_S:
+                        if not within_approach(d, home_mm):
+                            next_state = STATE_EMPTY_IDLE
+                            debug("-> EMPTY_IDLE (left during acknowledgment)")
+                        elif d is not None and d < home_mm - TOLERANCE_MM:
+                            next_state = STATE_TOO_CLOSE
+                            debug("-> TOO_CLOSE (overshot during acknowledgment)")
+                        else:
+                            next_state = STATE_LEAVING
+                            debug("-> LEAVING (left tolerance during acknowledgment)")
+                        break
+                time.sleep(IDLE_POLL_S)
             show_color(COLOR_OFF)
-            state = STATE_PARKED_IDLE
-            debug("-> PARKED_IDLE")
+            state = next_state
+            if next_state == STATE_PARKED_IDLE:
+                debug("-> PARKED_IDLE")
 
         elif state == STATE_TOO_CLOSE:
             show_color(COLOR_TOO_CLOSE)
+            settle_start = None
             while True:
                 if button_pressed():
                     break
@@ -300,9 +393,19 @@ def run():
                     debug("-> EMPTY_IDLE (backed all the way out)")
                     break
                 if in_tolerance(d, home_mm):
-                    state = STATE_CORRECT
-                    debug("-> CORRECT (corrected from too close)")
-                    break
+                    # Same settle debounce APPROACHING already uses before
+                    # declaring CORRECT - a single good sample amid noisy
+                    # readings near the boundary shouldn't be enough to
+                    # flash green, only to have the next bad sample bounce
+                    # it right back to red a second later.
+                    if settle_start is None:
+                        settle_start = time.monotonic()
+                    elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
+                        state = STATE_CORRECT
+                        debug("-> CORRECT (corrected from too close)")
+                        break
+                else:
+                    settle_start = None  # bounced back out, reset
                 time.sleep(ACTIVE_POLL_S)
 
         elif state == STATE_LEAVING:
@@ -310,19 +413,26 @@ def run():
             # overshoot feedback - those only make sense for an arrival.
             show_color(COLOR_OFF)
             depart_start = None
+            settle_start = None
             while True:
                 if button_pressed():
                     break
                 d = read_distance_mm()
-                debug("LEAVING d={}".format(d))
+                log_reading("LEAVING", d)
                 if in_tolerance(d, home_mm):
                     # Settled back into place - a real departure never got
-                    # going, or the car shifted and re-settled. Recover to
-                    # CORRECT rather than getting stuck here indefinitely.
-                    state = STATE_CORRECT
-                    debug("-> CORRECT (back in position)")
-                    break
-                if d is not None and d < home_mm - TOLERANCE_MM:
+                    # going, or the car shifted and re-settled. Same
+                    # settle debounce as everywhere else that declares
+                    # CORRECT, so one good sample amid noise doesn't flash
+                    # green only to bounce right back a second later.
+                    if settle_start is None:
+                        settle_start = time.monotonic()
+                    elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
+                        state = STATE_CORRECT
+                        debug("-> CORRECT (back in position)")
+                        break
+                    depart_start = None
+                elif d is not None and d < home_mm - TOLERANCE_MM:
                     # Someone nudged an already-parked car closer instead
                     # of driving it out - the same overshoot TOO_CLOSE
                     # already handles when arriving via APPROACHING, just
@@ -331,10 +441,12 @@ def run():
                     # "back in tolerance" and "gone past the approach
                     # threshold," so getting closer just sits here unlit
                     # and silent, forever, however close the object gets.
+                    settle_start = None
                     state = STATE_TOO_CLOSE
                     debug("-> TOO_CLOSE (nudged closer instead of leaving)")
                     break
-                if not within_approach(d, home_mm):
+                elif not within_approach(d, home_mm):
+                    settle_start = None
                     if depart_start is None:
                         depart_start = time.monotonic()
                     elif time.monotonic() - depart_start >= DEPART_DEBOUNCE_S:
@@ -342,6 +454,7 @@ def run():
                         debug("-> EMPTY_IDLE")
                         break
                 else:
+                    settle_start = None
                     depart_start = None  # car paused or crept back in, reset
                 time.sleep(IDLE_POLL_S)
 
