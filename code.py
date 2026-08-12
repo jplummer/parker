@@ -14,8 +14,11 @@
 # polling awake forever, and (2026-08-12, NOT YET RE-TESTED on hardware)
 # a fix for booting blind into PARKED_IDLE regardless of where the car
 # actually was - now takes one real reading at startup and classifies the
-# starting state from it. Distance parameters below are still unvalidated
-# starting guesses pending real car testing.
+# starting state from it - plus a "stop now" proximity blink during
+# APPROACHING (COLOR_APPROACH blinks faster as the reading nears home)
+# so the driver gets live guidance while still moving, not just a
+# confirmation after the fact. Distance parameters below are still
+# unvalidated starting guesses pending real car testing.
 #
 # Needs these libraries in CIRCUITPY/lib:
 #   adafruit_vl53l1x.mpy
@@ -66,6 +69,23 @@ STALL_DELTA_MM = 30
 
 IDLE_POLL_S = 1.0  # how often we wake to check distance while idle
 ACTIVE_POLL_S = 0.15  # how often we sample while actively tracking a car
+
+# "Stop now" proximity feedback during APPROACHING, 2026-08-12. Without
+# this, blue meant "something's coming" the whole approach and CORRECT
+# only ever confirmed a stop after the fact - no live cue telling the
+# driver when to actually brake, and the tolerance band (150mm total) is
+# far too narrow to react to a flat, un-ramped color change in time
+# anyway. Instead, COLOR_APPROACH blinks faster as the reading nears
+# home - slow and lazy just inside the approach threshold, fast right at
+# the edge of the tolerance band - so the driver gets real anticipatory
+# guidance while still moving, not just a settled confirmation. Doesn't
+# touch how fast state transitions themselves fire - those are still
+# driven by ACTIVE_POLL_S reads, same as before; this only changes what
+# the LED does *between* reads. Tunable, unmeasured against a real
+# approach yet - see design doc Transitions.
+BLINK_PERIOD_FAR_S = 0.9  # full on/off cycle, just entering the approach zone
+BLINK_PERIOD_NEAR_S = 0.15  # full on/off cycle, right at the tolerance edge
+BLINK_TICK_S = 0.02  # how finely blink timing is checked between sensor reads
 
 # VL53L1X distance_mode: 1 = short (<=136cm), 2 = long (<=360cm).
 # Long covers more garages; short is more tolerant of bright ambient light.
@@ -269,6 +289,22 @@ def within_approach(d_mm, home_mm):
     return d_mm is not None and d_mm <= (home_mm + APPROACH_MARGIN_MM)
 
 
+def approach_blink_period_s(d_mm, home_mm):
+    """Full on/off blink cycle length for COLOR_APPROACH right now: slow
+    far out, fast near home. d_mm=None (no target) blinks at the slowest
+    (least urgent) rate rather than guessing."""
+    if d_mm is None:
+        return BLINK_PERIOD_FAR_S
+    near_edge = home_mm + TOLERANCE_MM  # d here = just entering tolerance
+    far_edge = home_mm + APPROACH_MARGIN_MM  # d here = just entering approach
+    span = far_edge - near_edge
+    if span <= 0:
+        return BLINK_PERIOD_NEAR_S
+    proximity = (far_edge - d_mm) / span  # 0 at far edge, 1 at near edge
+    proximity = min(max(proximity, 0.0), 1.0)
+    return BLINK_PERIOD_FAR_S + (BLINK_PERIOD_NEAR_S - BLINK_PERIOD_FAR_S) * proximity
+
+
 def classify_boot_state(home_mm):
     """Figure out what's actually happening right now instead of assuming
     PARKED_IDLE just because a home distance exists. A reset mid-arrival
@@ -360,6 +396,8 @@ def run():
             settle_start = None
             stall_ref_mm = None
             stall_start = None
+            blink_on = True
+            next_toggle = time.monotonic()
             while True:
                 if button_pressed():
                     break
@@ -402,7 +440,25 @@ def run():
                     show_color(COLOR_OFF)
                     debug("-> PARKED_WRONG (stalled short of home, dark)")
                     break
-                time.sleep(ACTIVE_POLL_S)
+                # "Stop now" proximity feedback (2026-08-12): blink
+                # COLOR_APPROACH at a rate that ramps up as d nears home,
+                # instead of a flat sleep with the LED held steady. Runs
+                # its own tight sub-loop so the blink can go faster than
+                # ACTIVE_POLL_S; the next real sensor read still happens
+                # on exactly the same cadence as before - only what the
+                # LED does in between has changed. See design doc
+                # Transitions, 2026-08-12.
+                half_period = approach_blink_period_s(d, home_mm) / 2.0
+                poll_until = time.monotonic() + ACTIVE_POLL_S
+                while time.monotonic() < poll_until:
+                    if button_pressed():
+                        break
+                    now = time.monotonic()
+                    if now >= next_toggle:
+                        blink_on = not blink_on
+                        show_color(COLOR_APPROACH if blink_on else COLOR_OFF)
+                        next_toggle = now + half_period
+                    time.sleep(BLINK_TICK_S)
 
         elif state == STATE_CORRECT:
             # Show green for CORRECT_HOLD_S so the driver has time to
