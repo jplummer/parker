@@ -1,7 +1,9 @@
 # Garage Parking Indicator — Design Doc
 
 Status: real-garage testing surfaced a noise-oscillation bug (green/red flicker with no movement) — diagnosed and fixed by reasoning through the code, but not yet re-validated on hardware. On-board logging exists but hasn't actually been deployed to a real test yet. Both need to go on the board together for the next session. See Transitions, Bench validation status, and On-board logging.
-Last updated: 2026-07-31
+
+Update, 2026-08-05: device mounted in the real garage (screws had arrived). Logging (`boot.py`) still not deployed this session either — planned for after today's use. Two new issues surfaced during install, both open and unconfirmed — see Transitions. `CORRECT_HOLD_S` reduced from 5 s to 3.5 s. Also added a new `PARKED_WRONG` state so a car left too-close or short-of-home goes dark and low-power instead of polling fast and staying awake forever — reasoned from the code, not yet tested on hardware. See Transitions and Next steps.
+Last updated: 2026-08-05
 
 ## Project brief
 
@@ -44,8 +46,9 @@ No breadboard, no external LEDs, no external button. This is the smallest possib
 | `PARKED_IDLE` | Car is in the bay, in the correct spot. | MCU in light sleep, sensor polled on a slow timer. A single out-of-tolerance reading isn't trusted on its own — see `PARKED_EXIT_DEBOUNCE_S` below; it has to hold for a couple of seconds before this state actually gives up and moves to `LEAVING`. |
 | `APPROACHING` | Something has entered the near zone and distance is decreasing toward home. | MCU awake, sensor polled fast, live feedback. |
 | `CORRECT` | Distance has settled inside the tolerance band around home. | MCU awake, sensor polled at the idle 1 Hz rate throughout — not a blind sleep. Green LED held for `CORRECT_HOLD_S` (5 seconds) so the driver has time to see it, but a confirmed real departure during that hold cuts it short and moves straight to whichever state actually applies (`EMPTY_IDLE`, `TOO_CLOSE`, or `LEAVING`) instead of finishing the acknowledgment first. If nothing changes, drops to `PARKED_IDLE` once the hold elapses. |
-| `TOO_CLOSE` | Distance has passed home and kept closing — car has overshot, sitting closer to the sensor than the calibrated spot. | MCU awake, sensor polled fast, alert feedback, stays awake until resolved. Recovery to `CORRECT` uses the same `SETTLE_DEBOUNCE_S` dwell `APPROACHING` does — one good sample isn't enough on its own. |
-| `LEAVING` | Distance has left the tolerance band around home, in either direction. | Awake but polls at the same 1 Hz idle cadence, not the fast 150ms rate — no indication shown, drops to `EMPTY_IDLE`, recovers to `CORRECT` (after the same `SETTLE_DEBOUNCE_S` dwell used everywhere else) if it settles back in tolerance, or moves to `TOO_CLOSE` if it's actually gotten closer instead of leaving. |
+| `TOO_CLOSE` | Distance has passed home and kept closing — car has overshot, sitting closer to the sensor than the calibrated spot. | MCU awake, sensor polled fast, alert feedback, stays awake until resolved or stalled. Recovery to `CORRECT` uses the same `SETTLE_DEBOUNCE_S` dwell `APPROACHING` does — one good sample isn't enough on its own. If the reading holds still for `STALL_TIMEOUT_S` (car left too close, unattended), drops to `PARKED_WRONG` instead of polling fast forever. |
+| `PARKED_WRONG` | Car settled somewhere that isn't home — too close, or short of the tolerance band without ever reaching it — and stopped moving. New 2026-08-05. | MCU in light sleep, sensor polled on the slow idle timer, LED dark — same power posture as `EMPTY_IDLE`/`PARKED_IDLE`. Wakes to `CORRECT` (after the usual settle dwell), `TOO_CLOSE` (nudged closer), `EMPTY_IDLE` (backed all the way out), or `APPROACHING` (moved enough to be worth live feedback again, without yet landing in a decisive bucket). |
+| `LEAVING` | Distance has left the tolerance band around home, in either direction. | Awake but polls at the same 1 Hz idle cadence, not the fast 150ms rate — no indication shown, drops to `EMPTY_IDLE`, recovers to `CORRECT` (after the same `SETTLE_DEBOUNCE_S` dwell used everywhere else) if it settles back in tolerance, or moves to `TOO_CLOSE` if it's actually gotten closer instead of leaving. Currently has no stall path to `PARKED_WRONG` of its own — see note under Transitions. |
 | Setting distance | Button long-press while a valid target is in range. Not a peer `state` value in code — it's a function call that runs synchronously from inside whichever state was active, then returns. | MCU awake, brief. Success: saves, 3 green blinks, forces `PARKED_IDLE`. Failure (no valid target): 3 red blinks, no save, returns to whatever state it was already in. |
 
 ### State diagram
@@ -63,6 +66,13 @@ stateDiagram-v2
 
     TOO_CLOSE --> CORRECT: driver corrects position
     TOO_CLOSE --> EMPTY_IDLE: backs out past approach threshold
+    APPROACHING --> PARKED_WRONG: holds still past STALL_TIMEOUT_S, short of home
+    TOO_CLOSE --> PARKED_WRONG: holds still past STALL_TIMEOUT_S
+
+    PARKED_WRONG --> CORRECT: settles in tolerance band
+    PARKED_WRONG --> TOO_CLOSE: gets closer than tolerance
+    PARKED_WRONG --> EMPTY_IDLE: exits approach threshold
+    PARKED_WRONG --> APPROACHING: moves enough for live feedback, still undecided
 
     PARKED_IDLE --> LEAVING: distance exits tolerance band
     LEAVING --> EMPTY_IDLE: distance exceeds approach threshold
@@ -116,6 +126,23 @@ Fixed by requiring confirmation before committing to a state change in every pla
 
 **Related design fix, same session — `CORRECT`'s blind sleep.** Separately, `CORRECT` used to just `time.sleep(CORRECT_HOLD_S)` with no sensor reads at all for the entire acknowledgment. That's a real gap on its own even setting the oscillation bug aside: if the car kept moving during those 5 seconds, or if a noisy reading pulled it back out of tolerance moments after settling, the display would freeze on green for the full hold regardless and only react a beat late, from `PARKED_IDLE`, after the fact — exactly what Jon flagged as not making sense ("green for 5s before displaying the next non-idle state does not make sense"). `CORRECT` now keeps polling at the idle rate throughout the hold; a *confirmed* real change (same debounce pattern as everywhere else, not a single sample) cuts the acknowledgment short and routes straight to whatever's actually true (`EMPTY_IDLE`, `TOO_CLOSE`, or `LEAVING`) instead of finishing the green flash first. A genuinely settled car still gets the full 5 seconds, unchanged.
 
+**Open, unconfirmed — 2026-08-05 — stuck-green after re-taping.** Mounted in the real garage today (mounting screws had arrived); the initial tape job immediately fell down, and while re-taping it more securely, the device somehow ended up holding a continuous green for an extended period — well past `CORRECT_HOLD_S`, whether 5 s or the 3.5 s it was pulled down to this same session. No path back to a real state on its own; cleared only by a manual reset. `boot.py` logging wasn't deployed yet, so there's no trace to point at a cause. Two candidate explanations, neither confirmed:
+
+- `CORRECT`'s own loop has no bound on how many times it can be *re-entered* — only `CORRECT_HOLD_S` bounds a single visit. If handling during re-taping produced a string of readings that kept landing back in tolerance right as the hold was about to lapse, `PARKED_IDLE` → (brief out-of-tolerance blip) → back to `CORRECT` could repeat indefinitely and look, from the outside, like green that never turns off, even though the code is technically doing what it was written to do.
+- `read_distance_mm()` blocks on `while not vl53.data_ready` with no timeout. A sensor fault during handling (jostled STEMMA QT connector, momentary I2C glitch) could in principle hang that call — and therefore the whole state machine — rather than surfacing as a bad reading the state logic already knows how to handle.
+
+Rule out with logging: a recurrence should show either a run of `CORRECT d=...` lines that keep landing in tolerance (state machine behaving as coded, just re-entering repeatedly) or a gap with no `d=` lines at all (a hang inside `read_distance_mm()` — a different, more serious bug).
+
+**Open, unconfirmed — 2026-08-05 — distance-set unresponsive immediately after reset.** Right after the reset that cleared the stuck-green state above, holding the button to set distance did nothing — no calibration blinks, and (logging still not running) no line to check. A second reset resolved it; distance set correctly afterward. Suspected — not confirmed — some piece of state (the `digitalio` button object, or the I2C bus to the VL53L1X) not fully reinitializing on that first reset, possibly the same underlying cause as the stuck-green issue rather than a separate one. Rule out with logging: check whether `try_calibrate()`'s own "button pressed, waiting for {}s hold to calibrate" line ever fires on a bad attempt — if it doesn't, the button read itself is the problem; if it fires but nothing gets saved, the sensor read is.
+
+**New state, 2026-08-05 — `PARKED_WRONG`, for the two settle-and-stay cases `APPROACHING`/`TOO_CLOSE` had no exit for.** Raised directly from real use: what happens if someone parks in the too-close range and leaves the car there, or parks short of the correct range and leaves it there? Tracing both through the code that morning found neither `APPROACHING` nor `TOO_CLOSE` has any exit for "the reading just stopped changing." Both loop forever on `time.sleep(ACTIVE_POLL_S)` — not `light_sleep()` — so the MCU never sleeps at all, the sensor keeps getting polled every 150 ms, and the LED stays lit (blue or red) indefinitely. This is a bigger power problem than the "Power budget" section above accounts for: that section's numbers assume the device reaches a light-sleep idle state; a car left too close or parked short means it never does.
+
+Fix: both loops now track whether the reading has moved by at least `STALL_DELTA_MM` within the last `STALL_TIMEOUT_S`. If it holds still that long without ever reaching a decision (settle, overshoot, or back out), the device drops to a new `PARKED_WRONG` state — LED dark, `light_sleep(IDLE_POLL_S)`, same power posture as `EMPTY_IDLE`/`PARKED_IDLE`. From there it wakes back to `CORRECT` (settles into tolerance, same debounce as everywhere else), `TOO_CLOSE` (gets nudged closer), `EMPTY_IDLE` (backs out past the approach threshold), or `APPROACHING` (moves by `STALL_DELTA_MM` without yet landing in a decisive bucket — resumes live blue feedback and fast polling rather than staying dark and silent while someone's actively repositioning the car).
+
+`STALL_TIMEOUT_S` (20 s) and `STALL_DELTA_MM` (30 mm) are both starting guesses, unvalidated on hardware — same status as the rest of the timing constants in this doc. 20 s was picked to comfortably outlast a driver pausing mid-arrival (garage door, checking mirrors) without making them wait through a long stall before the device gives up and goes dark on a real "parked and walked away."
+
+**Related gap, not fixed here — `LEAVING` has the same shape of problem.** `LEAVING` also polls on `time.sleep(IDLE_POLL_S)`, not `light_sleep()`, so it's awake (if less aggressively than `APPROACHING`/`TOO_CLOSE`) for as long as it sits unresolved — e.g., someone stops a departing car half out of the bay and leaves it there. Same fix shape would apply (a stall check dropping to `PARKED_WRONG`), just not built yet — flagged here rather than silently expanding this session's scope. See Next steps.
+
 ### Distance parameters (starting points, to be tuned on the bench)
 
 - **Home distance** (`D_home`): set by calibration.
@@ -125,7 +152,9 @@ Fixed by requiring confirmation before committing to a state change in every pla
 - **Departure debounce**: distance must stay outside the approach threshold for 1 second before declaring `EMPTY_IDLE`. Avoids a false "gone" from a single bad reading.
 - **Parked-exit debounce** (`PARKED_EXIT_DEBOUNCE_S`, 2 seconds, new 2026-07-31): distance must stay out of the tolerance band this long before `PARKED_IDLE` actually gives up and moves to `LEAVING`. Added after real-hardware testing (see Transitions section) showed the device oscillating between green and red with the car sitting completely still — traced to this exact transition reacting to a single noisy reading.
 - **Calibration hold time**: 2 seconds.
-- **Correct acknowledgment hold** (`CORRECT_HOLD_S`): 5 seconds, up from an initial 1 second. A driver glancing over while putting the car in park needs real time to register the green light, not a flash that's already gone by the time they look. 1 second was picked for bench-testing convenience, not for an actual driver — this is one of the few constants tuned from a real judgment call rather than left as a bench-testing placeholder. (2 seconds was tried and felt too short; 5 felt right.)
+- **Stall timeout** (`STALL_TIMEOUT_S`, 20 seconds, new 2026-08-05): how long `APPROACHING` or `TOO_CLOSE` can hold a roughly-unchanging reading before giving up on a live decision and dropping to `PARKED_WRONG` (dark, low power). Starting guess.
+- **Stall delta** (`STALL_DELTA_MM`, 30 mm, new 2026-08-05): how far a reading has to move to count as "still changing" for the stall check above, and to wake `PARKED_WRONG` back into `APPROACHING`. Starting guess.
+- **Correct acknowledgment hold** (`CORRECT_HOLD_S`): 3.5 seconds as of 2026-08-05, down from 5. Originally raised from an initial 1 second — a driver glancing over while putting the car in park needs real time to register the green light, not a flash that's already gone by the time they look. 1 second was picked for bench-testing convenience, not for an actual driver — this is one of the few constants tuned from a real judgment call rather than left as a bench-testing placeholder. (2 seconds was tried and felt too short; 5 felt right at the time.) Pulled back down to 3.5 after real-garage use; rationale not yet written up beyond "5 felt long in practice."
 
 None of these are validated yet — they're reasonable starting guesses, not measurements. First bench session should log real distance traces for a car pulling in, parking, and pulling out, so these numbers can be set from data instead of intuition.
 
@@ -305,8 +334,10 @@ Even with throttling, a heartbeat every 30 seconds across every idle state adds 
 ## Next steps
 
 1. Copy both `code.py` and `boot.py` to the board before the next real-garage session, so logging actually captures the run this time.
-2. Re-validate `PARKED_IDLE`, `TOO_CLOSE`, `LEAVING`, and `CORRECT` against real hardware with logging running — the debounce fixes and `CORRECT` rework from 2026-07-31 are reasoned, not confirmed. Specifically watch for whether the oscillation is actually gone, and pull the log afterward to see real distance traces instead of guessing at the cause.
+2. Re-validate `PARKED_IDLE`, `TOO_CLOSE`, `LEAVING`, and `CORRECT` against real hardware with logging running — the debounce fixes and `CORRECT` rework from 2026-07-31 are reasoned, not confirmed. Specifically watch for whether the oscillation is actually gone, and pull the log afterward to see real distance traces instead of guessing at the cause. Also watch for the two 2026-08-05 issues (stuck-green, post-reset button unresponsiveness) recurring — see Transitions for what the log should show either way.
 3. Bench-test with an actual car (or a stand-in object on a cart, moving at realistic speed) to validate the distance parameters and debounce timings in the doc above. `TOLERANCE_MM`, `APPROACH_MARGIN_MM`, and all four debounce timers are still starting guesses, not measurements.
+3a. Bench-test `PARKED_WRONG` specifically: park short and hold still past `STALL_TIMEOUT_S`, confirm the drop to dark/light_sleep; same for too-close; confirm all four wake paths (`CORRECT`, `TOO_CLOSE`, `EMPTY_IDLE`, `APPROACHING`). Not yet exercised on hardware at all — this was written straight from tracing the code, same as the 2026-07-31 debounce fixes were.
+3b. Give `LEAVING` the same stall-to-`PARKED_WRONG` treatment `APPROACHING`/`TOO_CLOSE` got on 2026-08-05 — it has the identical gap (a departure left half-resolved polls awake indefinitely) and wasn't in scope for that session. See Transitions.
 4. Measure real current draw in each state to inform the power source decision.
 5. Scope the converging-LED-array display as its own design task.
 6. Apply the keep-out/window guidance in "Future considerations: enclosure and cover window" once a real enclosure design puts anything in front of the sensor — not needed for the current backing-plate-only scratch enclosure, which has nothing in the sensor's field of view to worry about.

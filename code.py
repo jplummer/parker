@@ -42,7 +42,23 @@ SETTLE_DEBOUNCE_S = 1.5  # must hold inside tolerance this long to call it CORRE
 DEPART_DEBOUNCE_S = 1.0  # must hold outside approach zone this long to call it EMPTY
 PARKED_EXIT_DEBOUNCE_S = 2.0  # must hold out of tolerance this long before leaving PARKED_IDLE
 CAL_HOLD_S = 2.0  # button hold time to trigger calibration
-CORRECT_HOLD_S = 5.0  # how long the green acknowledgment stays lit before going quiet
+CORRECT_HOLD_S = 3.5  # how long the green acknowledgment stays lit before going quiet
+
+# How long APPROACHING or TOO_CLOSE can hold a roughly-unchanging reading
+# before giving up on a live decision (settle / overshoot / back-out) and
+# dropping to PARKED_WRONG - dark, light_sleep, low power - instead of
+# staying fully awake at ACTIVE_POLL_S forever. Starting guess, not
+# measured: long enough that a driver easing in slowly, or pausing for a
+# garage door, shouldn't get cut off mid-arrival; short enough not to
+# waste power once they've actually stopped and walked away. See design
+# doc "Transitions", 2026-08-05 entries.
+STALL_TIMEOUT_S = 20.0
+# How far a reading has to move to count as "still changing" for the
+# stall check above, and (separately) to wake PARKED_WRONG back into
+# APPROACHING if the car gets repositioned. Larger than
+# READING_LOG_DELTA_MM on purpose - that one's tuned for log noise
+# tolerance, this one's tuned to avoid false "it moved" wakes.
+STALL_DELTA_MM = 30
 
 IDLE_POLL_S = 1.0  # how often we wake to check distance while idle
 ACTIVE_POLL_S = 0.15  # how often we sample while actively tracking a car
@@ -237,6 +253,7 @@ STATE_PARKED_IDLE = "PARKED_IDLE"
 STATE_APPROACHING = "APPROACHING"
 STATE_CORRECT = "CORRECT"
 STATE_TOO_CLOSE = "TOO_CLOSE"
+STATE_PARKED_WRONG = "PARKED_WRONG"
 STATE_LEAVING = "LEAVING"
 
 
@@ -251,6 +268,7 @@ def within_approach(d_mm, home_mm):
 def run():
     home_mm = load_home_distance()
     state = STATE_EMPTY_IDLE if home_mm is None else STATE_PARKED_IDLE
+    parked_wrong_entry_mm = None  # reading that triggered the last PARKED_WRONG entry
     debug("startup: state={} home_mm={}".format(state, home_mm))
 
     while True:
@@ -308,6 +326,8 @@ def run():
         elif state == STATE_APPROACHING:
             show_color(COLOR_APPROACH)
             settle_start = None
+            stall_ref_mm = None
+            stall_start = None
             while True:
                 if button_pressed():
                     break
@@ -335,6 +355,21 @@ def run():
                     break
                 else:
                     settle_start = None  # bounced back out of the band, reset
+                # Parked short and stopped: still within the approach zone,
+                # never reaching tolerance or overshooting, and not moving
+                # anymore either - a driver who pulled in short of home and
+                # walked away. Without this, the loop above has no exit for
+                # that case and polls fast, fully awake, forever. See design
+                # doc "Transitions", 2026-08-05.
+                if stall_ref_mm is None or d is None or abs(d - stall_ref_mm) >= STALL_DELTA_MM:
+                    stall_ref_mm = d
+                    stall_start = time.monotonic()
+                elif time.monotonic() - stall_start >= STALL_TIMEOUT_S:
+                    state = STATE_PARKED_WRONG
+                    parked_wrong_entry_mm = d
+                    show_color(COLOR_OFF)
+                    debug("-> PARKED_WRONG (stalled short of home, dark)")
+                    break
                 time.sleep(ACTIVE_POLL_S)
 
         elif state == STATE_CORRECT:
@@ -382,6 +417,8 @@ def run():
         elif state == STATE_TOO_CLOSE:
             show_color(COLOR_TOO_CLOSE)
             settle_start = None
+            stall_ref_mm = None
+            stall_start = None
             while True:
                 if button_pressed():
                     break
@@ -406,7 +443,71 @@ def run():
                         break
                 else:
                     settle_start = None  # bounced back out, reset
+                # Parked too close and stopped: same rationale as
+                # APPROACHING's stall check above - without this, a car left
+                # sitting too close polls fast and stays fully awake,
+                # showing solid red, forever. See design doc "Transitions",
+                # 2026-08-05.
+                if stall_ref_mm is None or d is None or abs(d - stall_ref_mm) >= STALL_DELTA_MM:
+                    stall_ref_mm = d
+                    stall_start = time.monotonic()
+                elif time.monotonic() - stall_start >= STALL_TIMEOUT_S:
+                    state = STATE_PARKED_WRONG
+                    parked_wrong_entry_mm = d
+                    show_color(COLOR_OFF)
+                    debug("-> PARKED_WRONG (stalled too close, dark)")
+                    break
                 time.sleep(ACTIVE_POLL_S)
+
+        elif state == STATE_PARKED_WRONG:
+            # Settled somewhere that isn't home - too close, or short of
+            # the tolerance band without ever reaching it - and stopped
+            # moving, per the stall checks in APPROACHING/TOO_CLOSE above.
+            # Dark and light_sleep at the same cadence as EMPTY_IDLE /
+            # PARKED_IDLE, instead of staying fully awake polling fast
+            # forever for a settle/overshoot/departure that isn't coming.
+            # See design doc "Transitions", 2026-08-05.
+            show_color(COLOR_OFF)
+            settle_start = None
+            while True:
+                if button_pressed():
+                    break
+                d = read_distance_mm()
+                log_reading("PARKED_WRONG", d)
+                if in_tolerance(d, home_mm):
+                    # Same settle debounce every other path into CORRECT
+                    # uses - one good sample isn't enough on its own.
+                    if settle_start is None:
+                        settle_start = time.monotonic()
+                    elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
+                        state = STATE_CORRECT
+                        debug("-> CORRECT (from PARKED_WRONG)")
+                        break
+                elif d is not None and d < home_mm - TOLERANCE_MM:
+                    state = STATE_TOO_CLOSE
+                    debug("-> TOO_CLOSE (from PARKED_WRONG)")
+                    break
+                elif not within_approach(d, home_mm):
+                    state = STATE_EMPTY_IDLE
+                    debug("-> EMPTY_IDLE (from PARKED_WRONG)")
+                    break
+                elif (
+                    parked_wrong_entry_mm is not None
+                    and d is not None
+                    and abs(d - parked_wrong_entry_mm) >= STALL_DELTA_MM
+                ):
+                    # Moved enough to be worth live feedback again, but not
+                    # enough yet to land in a decisive bucket - resume
+                    # APPROACHING's fast polling and its own dispatch
+                    # rather than staying dark and silent while someone is
+                    # actively repositioning the car.
+                    settle_start = None
+                    state = STATE_APPROACHING
+                    debug("-> APPROACHING (movement resumed from PARKED_WRONG)")
+                    break
+                else:
+                    settle_start = None
+                light_sleep(IDLE_POLL_S)
 
         elif state == STATE_LEAVING:
             # Deliberately unlit. A departing car doesn't need approach or
