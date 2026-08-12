@@ -53,42 +53,20 @@ No breadboard, no external LEDs, no external button. This is the smallest possib
 
 ### State diagram
 
-```mermaid
-stateDiagram-v2
-    [*] --> EMPTY_IDLE
+![Parker state machine diagram](state-diagram.png)
 
-    EMPTY_IDLE --> APPROACHING: object closer than approach threshold
-    APPROACHING --> EMPTY_IDLE: trend reverses, exits approach threshold
-    APPROACHING --> CORRECT: settles in tolerance band
-    APPROACHING --> TOO_CLOSE: passes home, keeps closing
+Source: [`state-diagram.dot`](state-diagram.dot). Regenerate after any change to the transitions below:
 
-    CORRECT --> PARKED_IDLE: brief acknowledgment shown
-
-    TOO_CLOSE --> CORRECT: driver corrects position
-    TOO_CLOSE --> EMPTY_IDLE: backs out past approach threshold
-    APPROACHING --> PARKED_WRONG: holds still past STALL_TIMEOUT_S, short of home
-    TOO_CLOSE --> PARKED_WRONG: holds still past STALL_TIMEOUT_S
-
-    PARKED_WRONG --> CORRECT: settles in tolerance band
-    PARKED_WRONG --> TOO_CLOSE: gets closer than tolerance
-    PARKED_WRONG --> EMPTY_IDLE: exits approach threshold
-    PARKED_WRONG --> APPROACHING: moves enough for live feedback, still undecided
-
-    PARKED_IDLE --> LEAVING: distance exits tolerance band
-    LEAVING --> EMPTY_IDLE: distance exceeds approach threshold
-    LEAVING --> CORRECT: distance re-enters tolerance band
-    LEAVING --> TOO_CLOSE: distance gets closer instead of farther
-
-    EMPTY_IDLE --> SettingDistance: button long-press
-    PARKED_IDLE --> SettingDistance: button long-press
-    SettingDistance --> PARKED_IDLE: valid target - saved, 3 green blinks
-    SettingDistance --> EMPTY_IDLE: no valid target - not saved, 3 red blinks, unchanged
-    SettingDistance --> PARKED_IDLE: no valid target - not saved, 3 red blinks, unchanged
+```
+dot -Tsvg state-diagram.dot -o state-diagram.svg
+dot -Tpng -Gdpi=150 state-diagram.dot -o state-diagram.png
 ```
 
-("Setting distance" isn't a peer state the way the others are - it's a function call, not a branch of the state variable. Its two "no valid target" arrows above just mean "returns to whichever state it was called from, unchanged"; they aren't really new states to reach.)
+Replaced the Mermaid version with this, 2026-08-12 — Mermaid's `stateDiagram-v2` auto-layout doesn't handle a graph with this many crossing edges legibly once `PARKED_WRONG` and the boot-classification edges were added. Graphviz's `dot` engine lays out directed graphs with heavy cross-traffic much more cleanly. Kept the same rationale that picked Mermaid in the first place, though: `state-diagram.dot` is still plain text, still lives in the repo, still changes with the code instead of drifting out of sync as a hand-edited image in a separate tool — it's just a better-suited text format for this specific graph shape. `state-diagram.dot` is the source of truth for the diagram; the `.svg`/`.png` are generated output, regenerate them rather than hand-editing.
 
-Kept as Mermaid rather than draw.io on purpose: it's text, so it lives in this file and changes with the design instead of drifting out of sync in a separate binary. Most markdown viewers (GitHub, VS Code, many note apps) render it inline. If you want a polished version for a presentation later, draw.io is the better tool for that specific job — but for a working doc that changes weekly, text-as-diagram wins.
+`SettingDistance` isn't a peer state the way the others are — it's a function call (`try_calibrate()`), not a branch of the state variable, and it actually runs from *any* state (the button check happens at the top of the main loop, before dispatching on `state` — the earlier Mermaid version undersold this by only showing it reachable from `EMPTY_IDLE`/`PARKED_IDLE`). The diagram shows one representative entry edge rather than fanning out from all seven states for legibility; in reality, holding the button during `APPROACHING` or `TOO_CLOSE` calibrates too. Its "no valid target" outcome just means "returns to whichever state it was called from, unchanged" — not really a new state reached.
+
+The four edges from the start node reflect the 2026-08-12 boot-classification fix (see Transitions) — replacing the old unconditional `[*] --> EMPTY_IDLE` / assume-`PARKED_IDLE` behavior with a real reading taken at boot.
 
 ### Transitions
 
@@ -165,7 +143,11 @@ Fix: both loops now track whether the reading has moved by at least `STALL_DELTA
 
 `run()` always boots into `PARKED_IDLE` whenever a home distance has ever been calibrated (`state = STATE_EMPTY_IDLE if home_mm is None else STATE_PARKED_IDLE`), regardless of where the car actually is at that moment. Here the reboot happened with the car already ~2.5 m out, mid-approach. `PARKED_IDLE` saw that as "out of tolerance," ran its exit debounce, and — correctly, given its own (wrong) premise — declared `-> LEAVING` at 4.6s. `LEAVING` is deliberately unlit by design (a departure doesn't need feedback), so the display stayed dark for the next 33 seconds while the car kept closing distance, until a close reading (422/432 mm, most likely the driver's own body or hand passing near the sensor while parking, not the car itself) tripped `LEAVING`'s near-side exit into `TOO_CLOSE`, which then saw one `None` sample and — with no debounce on this specific check — jumped straight to `EMPTY_IDLE`, before the very next real reading (2425 mm, correctly within the approach zone) landed it in `APPROACHING` at 38.5s. Net effect: about 33 seconds of driving toward the garage with no light at all, then blue only once already substantially inside — matches what was reported almost exactly.
 
-Root cause is the boot-state assumption, not the debounce logic — everything downstream behaved as coded. Proposed fix, not yet implemented: on boot, if `home_mm` is set, take one real reading immediately and classify the starting state from it (`EMPTY_IDLE` / `APPROACHING` / `CORRECT`-ish / `TOO_CLOSE`) instead of assuming `PARKED_IDLE` unconditionally. A reboot mid-arrival will be rare, but a garage device will see occasional power blips over years of service, and "up to 30+ seconds of no feedback during a live arrival" is a bad failure mode to leave in for something that rare but not impossible.
+Root cause is the boot-state assumption, not the debounce logic — everything downstream behaved as coded. A reboot mid-arrival will be rare, but a garage device will see occasional power blips over years of service, and "up to 30+ seconds of no feedback during a live arrival" is a bad failure mode to leave in for something that rare but not impossible.
+
+**Fixed, 2026-08-12, not yet re-tested on hardware.** `run()` now calls a new `classify_boot_state(home_mm)` at startup instead of unconditionally assuming `PARKED_IDLE`: takes one real reading immediately and lands in `PARKED_IDLE` (in tolerance), `TOO_CLOSE` (closer than tolerance), `APPROACHING` (within the approach zone but not yet settled), or `EMPTY_IDLE` (anything else, including no target) — whichever actually matches the current reading. A reboot mid-approach now boots straight into `APPROACHING` and shows blue immediately, instead of taking the long unlit detour through `PARKED_IDLE` → `LEAVING` this bug traced through. `PARKED_WRONG` is deliberately not a boot-classification target: one snapshot reading can't tell "car has been sitting too-close for hours" apart from "car is currently moving toward too-close," and it doesn't need to — booting into `TOO_CLOSE` or `APPROACHING` and letting the existing `STALL_TIMEOUT_S` logic degrade it to `PARKED_WRONG` after 20s of no movement, same as any other stall, reaches the same low-power end state without a special case.
+
+Also added: the boot log line now includes `microcontroller.cpu.reset_reason`, so the next unexplained reboot will actually say why (`POWER_ON`, `BROWNOUT`, `RESET_PIN`, `WATCHDOG`, etc.) instead of leaving it a mystery like this one. On what actually caused *this* reboot — no way to know for certain without that data, but the likely candidates, roughly in order: the device is still running on USB-C bench power taped up in the garage (the actual power-source decision is still an open question — see Decisions log item 7), which is exactly the kind of setup a jostled cable, a bumped connector, or someone unplugging it for an unrelated reason can silently power-cycle; a brownout reset from the ESP32-S3's own brownout detector if that USB supply ever sagged under load; or, less likely, static discharge in a dry garage environment. All three would look identical in the log as it existed before this fix — a fresh `startup:` line with no explanation. The reset-reason logging above should turn "which of these was it" from a guess into a fact next time.
 
 Secondary finding, same trace: a `None` reading inside `TOO_CLOSE`'s "did it leave" check (`not within_approach(d, home_mm)`, which treats `None` the same as "confirmed gone") gets zero debounce, unlike nearly every other transition in this state machine at this point. That's what produced the brief `TOO_CLOSE → EMPTY_IDLE → APPROACHING` thrash inside one 0.5-second window above. Landed in the right place by luck (the very next sample), not by design — worth the same debounce treatment already applied everywhere else.
 
@@ -371,7 +353,7 @@ Even with throttling, a heartbeat every 30 seconds across every idle state adds 
 4. Measure real current draw in each state to inform the power source decision.
 5. Scope the converging-LED-array display as its own design task.
 6. Apply the keep-out/window guidance in "Future considerations: enclosure and cover window" once a real enclosure design puts anything in front of the sensor — not needed for the current backing-plate-only scratch enclosure, which has nothing in the sensor's field of view to worry about.
-7. Fix the boot-state assumption in `run()`: take a real reading and classify the starting state instead of always assuming `PARKED_IDLE` whenever `home_mm` is set. Root cause of the 2026-08-12 sluggish/unlit arrival — see Transitions.
+7. ~~Fix the boot-state assumption in `run()`~~ — done 2026-08-12 (`classify_boot_state()`), not yet re-tested on real hardware. Watch for it specifically on the next reboot-during-arrival, if one happens to occur during testing.
 8. Add debounce to the `None`-reading path inside `TOO_CLOSE`'s "did it leave" check — currently a single `None` sample is enough to declare `EMPTY_IDLE`, unlike almost every other transition at this point. See Transitions, 2026-08-12.
 9. Investigate whether `light_sleep()` (`alarm.light_sleep_until_alarms()`) is oversleeping its requested duration — `log.txt` shows several `LEAVING`-state poll gaps 2-4x longer than the configured `IDLE_POLL_S`. Unconfirmed cause, visible effect. See Transitions, 2026-08-12.
 10. Dig into the recurring `LEAVING → TOO_CLOSE (nudged) → CORRECT → PARKED_IDLE` cycles showing up intermittently with no car present, seen throughout the 4.1-day pre-trip log — same shape of problem the 2026-07-31 debounce work targeted, still happening, now just slowed down rather than eliminated. See Transitions, 2026-08-12.

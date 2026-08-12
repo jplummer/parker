@@ -7,11 +7,15 @@
 # board.BUTTON pin names confirmed against the QT Py S3. See design doc
 # Transitions section for the bug history: LEAVING getting stuck with no
 # path back to CORRECT, a calibration failure being reported as success,
-# and (2026-07-31, NOT YET RE-TESTED on hardware) a noise-oscillation fix
-# adding debounce before PARKED_IDLE -> LEAVING and before every path into
-# CORRECT, plus a rework of CORRECT itself to keep sensing during its
-# green-hold instead of a blind sleep. Distance parameters below are still
-# unvalidated starting guesses pending real car testing.
+# a noise-oscillation fix (2026-07-31) adding debounce before PARKED_IDLE
+# -> LEAVING and before every path into CORRECT plus a CORRECT rework to
+# keep sensing during its green-hold, a new PARKED_WRONG state (2026-08-05)
+# for a car left too-close or short-of-home so it goes dark instead of
+# polling awake forever, and (2026-08-12, NOT YET RE-TESTED on hardware)
+# a fix for booting blind into PARKED_IDLE regardless of where the car
+# actually was - now takes one real reading at startup and classifies the
+# starting state from it. Distance parameters below are still unvalidated
+# starting guesses pending real car testing.
 #
 # Needs these libraries in CIRCUITPY/lib:
 #   adafruit_vl53l1x.mpy
@@ -265,11 +269,39 @@ def within_approach(d_mm, home_mm):
     return d_mm is not None and d_mm <= (home_mm + APPROACH_MARGIN_MM)
 
 
+def classify_boot_state(home_mm):
+    """Figure out what's actually happening right now instead of assuming
+    PARKED_IDLE just because a home distance exists. A reset mid-arrival
+    used to boot straight into PARKED_IDLE regardless of where the car
+    really was, sending it on a long, unlit detour through PARKED_IDLE's
+    exit debounce and LEAVING (deliberately dark) before it stumbled back
+    into APPROACHING - up to 30+ seconds of no feedback during a live
+    arrival. See design doc Transitions, 2026-08-12, for the real trace
+    this was found from. One real reading, taken immediately, is enough
+    to start in the right place instead of guessing."""
+    if home_mm is None:
+        return STATE_EMPTY_IDLE
+    d = read_distance_mm()
+    debug("boot classification reading: d={}".format(d))
+    if in_tolerance(d, home_mm):
+        return STATE_PARKED_IDLE
+    if d is not None and d < home_mm - TOLERANCE_MM:
+        return STATE_TOO_CLOSE
+    if within_approach(d, home_mm):
+        return STATE_APPROACHING
+    return STATE_EMPTY_IDLE
+
+
 def run():
     home_mm = load_home_distance()
-    state = STATE_EMPTY_IDLE if home_mm is None else STATE_PARKED_IDLE
+    state = classify_boot_state(home_mm)
     parked_wrong_entry_mm = None  # reading that triggered the last PARKED_WRONG entry
-    debug("startup: state={} home_mm={}".format(state, home_mm))
+    reset_reason = microcontroller.cpu.reset_reason
+    debug(
+        "startup: state={} home_mm={} reset_reason={}".format(
+            state, home_mm, reset_reason
+        )
+    )
 
     while True:
         # Calibration can happen from any idle moment, regardless of state.
