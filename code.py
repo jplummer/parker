@@ -440,25 +440,40 @@ def run():
                     show_color(COLOR_OFF)
                     debug("-> PARKED_WRONG (stalled short of home, dark)")
                     break
-                # "Stop now" proximity feedback (2026-08-12): blink
-                # COLOR_APPROACH at a rate that ramps up as d nears home,
-                # instead of a flat sleep with the LED held steady. Runs
-                # its own tight sub-loop so the blink can go faster than
-                # ACTIVE_POLL_S; the next real sensor read still happens
-                # on exactly the same cadence as before - only what the
-                # LED does in between has changed. See design doc
-                # Transitions, 2026-08-12.
-                half_period = approach_blink_period_s(d, home_mm) / 2.0
+                # Live "stop here" display (2026-08-12, revised). The LED
+                # tracks the *current* reading in real time: solid green
+                # the instant a sample lands in tolerance, blinking blue
+                # (ramped by proximity) whenever it doesn't. This is what
+                # makes going solid itself the "stop now" cue - the
+                # driver stops because the light told them to, not the
+                # other way around - matching the eventual converging-
+                # LED-array design's actual intent, which this stands in
+                # for with one LED. settle_start / SETTLE_DEBOUNCE_S above
+                # are unchanged and still gate the *formal* CORRECT state
+                # (its acknowledgment hold, logging, and power posture) -
+                # a single noisy sample can flicker the display for one
+                # poll interval without spuriously committing a full
+                # state transition, log line, or wake cycle. See design
+                # doc Transitions, 2026-08-12.
                 poll_until = time.monotonic() + ACTIVE_POLL_S
-                while time.monotonic() < poll_until:
-                    if button_pressed():
-                        break
-                    now = time.monotonic()
-                    if now >= next_toggle:
-                        blink_on = not blink_on
-                        show_color(COLOR_APPROACH if blink_on else COLOR_OFF)
-                        next_toggle = now + half_period
-                    time.sleep(BLINK_TICK_S)
+                if in_tolerance(d, home_mm):
+                    show_color(COLOR_CORRECT)
+                    blink_on = True  # next blink (if any) starts "on"
+                    while time.monotonic() < poll_until:
+                        if button_pressed():
+                            break
+                        time.sleep(BLINK_TICK_S)
+                else:
+                    half_period = approach_blink_period_s(d, home_mm) / 2.0
+                    while time.monotonic() < poll_until:
+                        if button_pressed():
+                            break
+                        now = time.monotonic()
+                        if now >= next_toggle:
+                            blink_on = not blink_on
+                            show_color(COLOR_APPROACH if blink_on else COLOR_OFF)
+                            next_toggle = now + half_period
+                        time.sleep(BLINK_TICK_S)
 
         elif state == STATE_CORRECT:
             # Show green for CORRECT_HOLD_S so the driver has time to
