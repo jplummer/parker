@@ -23,6 +23,14 @@
 # RE-TESTED on hardware. Distance parameters below are still unvalidated
 # starting guesses pending real car testing.
 #
+# 2026-08-14: a real test drive produced no log.txt at all, with every
+# debug() file write failing silently (the old bare except OSError: pass
+# had no trace anywhere). check_log_write() now tests write access once
+# at boot and a failed test flashes COLOR_LOG_FAIL (blue, 5x) so this is
+# visible on the LED even with nothing plugged in to watch serial. See
+# design doc "On-board logging" for the write-access mechanic this
+# depends on.
+#
 # Needs these libraries in CIRCUITPY/lib:
 #   adafruit_vl53l1x.mpy
 #   neopixel.mpy
@@ -109,6 +117,10 @@ COLOR_TOO_CLOSE = (255, 20, 0)  # red: "you've gone too far" - same hue as
 # COLOR_CORRECT on purpose; blink pattern is what distinguishes them, not hue.
 COLOR_CAL_OK = (0, 255, 0)
 COLOR_CAL_FAIL = (255, 0, 0)
+# Blue is otherwise unused now that the live scheme has moved off it
+# (was APPROACHING's color pre-2026-08-12) - free to repurpose as a
+# diagnostic-only signal, distinct from every live/calibration color.
+COLOR_LOG_FAIL = (0, 0, 255)
 
 # Debug prints. Flip to False once things are working - printing over USB
 # serial has a small cost and isn't needed once the state machine is trusted.
@@ -127,15 +139,44 @@ LOG_TO_FILE = True
 LOG_PATH = "/log.txt"
 
 
+_log_write_ok = None  # None = untested this boot; True/False after the first attempt
+
+
+def check_log_write():
+    """Test file-write access once per boot and cache the result, instead of
+    letting every debug() call attempt (and possibly silently fail) its own
+    open(). Real-hardware gap found 2026-08-14: a test drive produced no
+    log.txt at all, with nothing to explain why - LOG_TO_FILE writes were
+    failing on every single call and the old bare `except OSError: pass`
+    swallowed each one with no trace anywhere, on-board or off. See design
+    doc "On-board logging" for the mechanic this depends on: write access
+    is decided once, at boot, by whether the calibration button was held
+    during that reset (or by whether a computer still has the drive
+    mounted) - so a boot that came up in the wrong mode fails every write
+    for the rest of the run, not just the first one."""
+    global _log_write_ok
+    if _log_write_ok is not None:
+        return _log_write_ok
+    try:
+        with open(LOG_PATH, "a") as f:
+            f.write("{:.1f} log write access confirmed\n".format(time.monotonic()))
+        _log_write_ok = True
+    except OSError:
+        _log_write_ok = False
+    return _log_write_ok
+
+
 def debug(msg):
     if DEBUG:
         print(msg)
-    if LOG_TO_FILE:
+    if LOG_TO_FILE and check_log_write():
         try:
             with open(LOG_PATH, "a") as f:
                 f.write("{:.1f} {}\n".format(time.monotonic(), msg))
         except OSError:
-            pass  # filesystem is host-writable right now - nothing to do
+            pass  # shouldn't happen once check_log_write() has confirmed
+            # access, but stay defensive rather than ever raising out of
+            # a debug() call and taking down the state machine over logging.
 
 
 # Per-reading log throttling for the slow, potentially long-lived states
@@ -331,6 +372,17 @@ def classify_boot_state(home_mm):
 
 
 def run():
+    # Test file-write access before anything else, and make a failure
+    # visible on the LED - not just a silent gap in log.txt discovered
+    # after the fact. See check_log_write() above for why this can fail
+    # (wrong write-access mode for this boot) and the design doc
+    # "On-board logging" for the underlying mechanic. This blink is the
+    # only thing that can flag it when nothing's plugged in to watch
+    # serial output - the whole reason on-board logging exists in the
+    # first place.
+    if LOG_TO_FILE and not check_log_write():
+        blink(COLOR_LOG_FAIL, 5)
+
     home_mm = load_home_distance()
     state = classify_boot_state(home_mm)
     parked_wrong_entry_mm = None  # reading that triggered the last PARKED_WRONG entry
