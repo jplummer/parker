@@ -14,11 +14,14 @@
 # polling awake forever, and (2026-08-12, NOT YET RE-TESTED on hardware)
 # a fix for booting blind into PARKED_IDLE regardless of where the car
 # actually was - now takes one real reading at startup and classifies the
-# starting state from it - plus a "stop now" proximity blink during
-# APPROACHING (COLOR_APPROACH blinks faster as the reading nears home)
-# so the driver gets live guidance while still moving, not just a
-# confirmation after the fact. Distance parameters below are still
-# unvalidated starting guesses pending real car testing.
+# starting state from it - and a four-color live display scheme (same
+# day, superseding an earlier blink-ramped-blue version): green ("I see
+# you") -> yellow ("you're getting close", new GETTING_CLOSE state) ->
+# red ("stop here") -> blinking red ("you've gone too far"). The display
+# is live throughout, decoupled from SETTLE_DEBOUNCE_S, which still only
+# gates the formal CORRECT state's hold/logging/power posture. NOT YET
+# RE-TESTED on hardware. Distance parameters below are still unvalidated
+# starting guesses pending real car testing.
 #
 # Needs these libraries in CIRCUITPY/lib:
 #   adafruit_vl53l1x.mpy
@@ -70,22 +73,21 @@ STALL_DELTA_MM = 30
 IDLE_POLL_S = 1.0  # how often we wake to check distance while idle
 ACTIVE_POLL_S = 0.15  # how often we sample while actively tracking a car
 
-# "Stop now" proximity feedback during APPROACHING, 2026-08-12. Without
-# this, blue meant "something's coming" the whole approach and CORRECT
-# only ever confirmed a stop after the fact - no live cue telling the
-# driver when to actually brake, and the tolerance band (150mm total) is
-# far too narrow to react to a flat, un-ramped color change in time
-# anyway. Instead, COLOR_APPROACH blinks faster as the reading nears
-# home - slow and lazy just inside the approach threshold, fast right at
-# the edge of the tolerance band - so the driver gets real anticipatory
-# guidance while still moving, not just a settled confirmation. Doesn't
-# touch how fast state transitions themselves fire - those are still
-# driven by ACTIVE_POLL_S reads, same as before; this only changes what
-# the LED does *between* reads. Tunable, unmeasured against a real
-# approach yet - see design doc Transitions.
-BLINK_PERIOD_FAR_S = 0.9  # full on/off cycle, just entering the approach zone
-BLINK_PERIOD_NEAR_S = 0.15  # full on/off cycle, right at the tolerance edge
+# Four-phase traffic-light color scheme, 2026-08-12 - replaces the
+# earlier blink-ramped-blue approach entirely (2026-08-12, superseded
+# same day). That version kept CORRECT as a debounced, after-the-fact
+# confirmation and used blink *rate* on a single blue to carry "getting
+# warmer." Jon requested a different, plain-language scheme after
+# talking it through with a few people: green ("I see you") -> yellow
+# ("you're getting close") -> red ("stop here") -> blinking red ("you've
+# gone too far"). NEAR_MARGIN_MM is the new threshold between green and
+# yellow - must be smaller than APPROACH_MARGIN_MM (where green starts)
+# and larger than TOLERANCE_MM (where red starts). Starting guess,
+# unmeasured against a real approach - see design doc Transitions and
+# Distance parameters.
+NEAR_MARGIN_MM = 500
 BLINK_TICK_S = 0.02  # how finely blink timing is checked between sensor reads
+TOO_CLOSE_BLINK_PERIOD_S = 0.5  # full on/off cycle for "you've gone too far"
 
 # VL53L1X distance_mode: 1 = short (<=136cm), 2 = long (<=360cm).
 # Long covers more garages; short is more tolerant of bright ambient light.
@@ -96,9 +98,15 @@ TIMING_BUDGET_MS = 100
 BRIGHTNESS = 0.2
 
 COLOR_OFF = (0, 0, 0)
-COLOR_APPROACH = (40, 40, 255)  # blue: something's coming
-COLOR_CORRECT = (0, 255, 0)  # green: right spot
-COLOR_TOO_CLOSE = (255, 20, 0)  # red: overshot, closer to the sensor than home
+COLOR_APPROACH = (0, 200, 0)  # green: "I see you" - detected, still far (APPROACHING)
+COLOR_GETTING_CLOSE = (255, 170, 0)  # yellow: "you're getting close" (GETTING_CLOSE)
+COLOR_CORRECT = (255, 20, 0)  # red: "stop here" - the correct spot, steady.
+# Also shown live, steady, the instant any approach-family state's
+# current reading lands in tolerance - not gated behind SETTLE_DEBOUNCE_S,
+# which only gates the *formal* CORRECT state (its hold, its logging,
+# its power posture). See design doc Transitions, 2026-08-12.
+COLOR_TOO_CLOSE = (255, 20, 0)  # red: "you've gone too far" - same hue as
+# COLOR_CORRECT on purpose; blink pattern is what distinguishes them, not hue.
 COLOR_CAL_OK = (0, 255, 0)
 COLOR_CAL_FAIL = (255, 0, 0)
 
@@ -275,6 +283,7 @@ def try_calibrate():
 STATE_EMPTY_IDLE = "EMPTY_IDLE"
 STATE_PARKED_IDLE = "PARKED_IDLE"
 STATE_APPROACHING = "APPROACHING"
+STATE_GETTING_CLOSE = "GETTING_CLOSE"
 STATE_CORRECT = "CORRECT"
 STATE_TOO_CLOSE = "TOO_CLOSE"
 STATE_PARKED_WRONG = "PARKED_WRONG"
@@ -289,20 +298,11 @@ def within_approach(d_mm, home_mm):
     return d_mm is not None and d_mm <= (home_mm + APPROACH_MARGIN_MM)
 
 
-def approach_blink_period_s(d_mm, home_mm):
-    """Full on/off blink cycle length for COLOR_APPROACH right now: slow
-    far out, fast near home. d_mm=None (no target) blinks at the slowest
-    (least urgent) rate rather than guessing."""
-    if d_mm is None:
-        return BLINK_PERIOD_FAR_S
-    near_edge = home_mm + TOLERANCE_MM  # d here = just entering tolerance
-    far_edge = home_mm + APPROACH_MARGIN_MM  # d here = just entering approach
-    span = far_edge - near_edge
-    if span <= 0:
-        return BLINK_PERIOD_NEAR_S
-    proximity = (far_edge - d_mm) / span  # 0 at far edge, 1 at near edge
-    proximity = min(max(proximity, 0.0), 1.0)
-    return BLINK_PERIOD_FAR_S + (BLINK_PERIOD_NEAR_S - BLINK_PERIOD_FAR_S) * proximity
+def within_near(d_mm, home_mm):
+    """True once the reading has crossed into the "getting close" (yellow)
+    zone - closer than NEAR_MARGIN_MM but not yet in tolerance. Always
+    False for d_mm=None, same as within_approach."""
+    return d_mm is not None and d_mm <= (home_mm + NEAR_MARGIN_MM)
 
 
 def classify_boot_state(home_mm):
@@ -323,6 +323,8 @@ def classify_boot_state(home_mm):
         return STATE_PARKED_IDLE
     if d is not None and d < home_mm - TOLERANCE_MM:
         return STATE_TOO_CLOSE
+    if within_near(d, home_mm):
+        return STATE_GETTING_CLOSE
     if within_approach(d, home_mm):
         return STATE_APPROACHING
     return STATE_EMPTY_IDLE
@@ -392,12 +394,20 @@ def run():
                 # else: false alarm, loop back around to normal PARKED_IDLE polling
 
         elif state == STATE_APPROACHING:
+            # Green: "I see you." Far phase of the four-color scheme
+            # (green -> yellow -> red -> blinking red), 2026-08-12.
+            # Display is live throughout - it shows whatever's actually
+            # true of the current reading every poll, not something
+            # gated behind a debounce. settle_start / SETTLE_DEBOUNCE_S
+            # below still gate the *formal* CORRECT state (its
+            # acknowledgment hold, logging, power posture) - a single
+            # noisy in-tolerance sample can show red for one poll
+            # without spuriously committing a real transition, log line,
+            # or wake cycle. See design doc Transitions, 2026-08-12.
             show_color(COLOR_APPROACH)
             settle_start = None
             stall_ref_mm = None
             stall_start = None
-            blink_on = True
-            next_toggle = time.monotonic()
             while True:
                 if button_pressed():
                     break
@@ -423,6 +433,10 @@ def run():
                     state = STATE_TOO_CLOSE
                     debug("-> TOO_CLOSE")
                     break
+                elif within_near(d, home_mm):
+                    state = STATE_GETTING_CLOSE
+                    debug("-> GETTING_CLOSE")
+                    break
                 else:
                     settle_start = None  # bounced back out of the band, reset
                 # Parked short and stopped: still within the approach zone,
@@ -440,44 +454,66 @@ def run():
                     show_color(COLOR_OFF)
                     debug("-> PARKED_WRONG (stalled short of home, dark)")
                     break
-                # Live "stop here" display (2026-08-12, revised). The LED
-                # tracks the *current* reading in real time: solid green
-                # the instant a sample lands in tolerance, blinking blue
-                # (ramped by proximity) whenever it doesn't. This is what
-                # makes going solid itself the "stop now" cue - the
-                # driver stops because the light told them to, not the
-                # other way around - matching the eventual converging-
-                # LED-array design's actual intent, which this stands in
-                # for with one LED. settle_start / SETTLE_DEBOUNCE_S above
-                # are unchanged and still gate the *formal* CORRECT state
-                # (its acknowledgment hold, logging, and power posture) -
-                # a single noisy sample can flicker the display for one
-                # poll interval without spuriously committing a full
-                # state transition, log line, or wake cycle. See design
-                # doc Transitions, 2026-08-12.
-                poll_until = time.monotonic() + ACTIVE_POLL_S
+                show_color(COLOR_CORRECT if in_tolerance(d, home_mm) else COLOR_APPROACH)
+                time.sleep(ACTIVE_POLL_S)
+
+        elif state == STATE_GETTING_CLOSE:
+            # Yellow: "you're getting close." Near phase of the four-color
+            # scheme - same shape as APPROACHING above (live display,
+            # same debounce/stall handling), just a step closer to home.
+            # See design doc Transitions, 2026-08-12.
+            show_color(COLOR_GETTING_CLOSE)
+            settle_start = None
+            stall_ref_mm = None
+            stall_start = None
+            while True:
+                if button_pressed():
+                    break
+                d = read_distance_mm()
+                debug("GETTING_CLOSE d={}".format(d))
+                if not within_approach(d, home_mm):
+                    state = STATE_EMPTY_IDLE
+                    show_color(COLOR_OFF)
+                    debug("-> EMPTY_IDLE (backed out before arriving)")
+                    break
                 if in_tolerance(d, home_mm):
-                    show_color(COLOR_CORRECT)
-                    blink_on = True  # next blink (if any) starts "on"
-                    while time.monotonic() < poll_until:
-                        if button_pressed():
-                            break
-                        time.sleep(BLINK_TICK_S)
+                    if settle_start is None:
+                        settle_start = time.monotonic()
+                    elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
+                        state = STATE_CORRECT
+                        debug("-> CORRECT")
+                        break
+                elif d < home_mm - TOLERANCE_MM:
+                    state = STATE_TOO_CLOSE
+                    debug("-> TOO_CLOSE")
+                    break
+                elif not within_near(d, home_mm):
+                    # Backed off enough to no longer be "close" - drop
+                    # back to the far/green phase rather than staying
+                    # yellow all the way out to the approach threshold.
+                    state = STATE_APPROACHING
+                    debug("-> APPROACHING (backed off from GETTING_CLOSE)")
+                    break
                 else:
-                    half_period = approach_blink_period_s(d, home_mm) / 2.0
-                    while time.monotonic() < poll_until:
-                        if button_pressed():
-                            break
-                        now = time.monotonic()
-                        if now >= next_toggle:
-                            blink_on = not blink_on
-                            show_color(COLOR_APPROACH if blink_on else COLOR_OFF)
-                            next_toggle = now + half_period
-                        time.sleep(BLINK_TICK_S)
+                    settle_start = None
+                # Same stall rationale as APPROACHING's - without this a
+                # car that pulls into the "getting close" zone and stops
+                # short would poll fast, fully awake, forever.
+                if stall_ref_mm is None or d is None or abs(d - stall_ref_mm) >= STALL_DELTA_MM:
+                    stall_ref_mm = d
+                    stall_start = time.monotonic()
+                elif time.monotonic() - stall_start >= STALL_TIMEOUT_S:
+                    state = STATE_PARKED_WRONG
+                    parked_wrong_entry_mm = d
+                    show_color(COLOR_OFF)
+                    debug("-> PARKED_WRONG (stalled getting close, dark)")
+                    break
+                show_color(COLOR_CORRECT if in_tolerance(d, home_mm) else COLOR_GETTING_CLOSE)
+                time.sleep(ACTIVE_POLL_S)
 
         elif state == STATE_CORRECT:
-            # Show green for CORRECT_HOLD_S so the driver has time to
-            # actually see it - but keep sensing throughout instead of
+            # Show red ("stop here") for CORRECT_HOLD_S so the driver has
+            # time to actually see it - but keep sensing throughout instead of
             # blindly sleeping. The old version did a flat time.sleep()
             # here with no reads at all, so if the car kept moving (or a
             # noisy reading kept it oscillating) the display just froze
@@ -518,10 +554,19 @@ def run():
                 debug("-> PARKED_IDLE")
 
         elif state == STATE_TOO_CLOSE:
+            # Blinking red: "you've gone too far." Same hue as CORRECT's
+            # steady red - the blink is what says "not stopped here,"
+            # not a different color. Live display, same principle as
+            # APPROACHING/GETTING_CLOSE: shows solid red the instant a
+            # sample recovers into tolerance, without waiting on
+            # SETTLE_DEBOUNCE_S, which still gates the formal CORRECT
+            # transition below it. See design doc Transitions, 2026-08-12.
             show_color(COLOR_TOO_CLOSE)
             settle_start = None
             stall_ref_mm = None
             stall_start = None
+            blink_on = True
+            next_toggle = time.monotonic()
             while True:
                 if button_pressed():
                     break
@@ -536,8 +581,9 @@ def run():
                     # Same settle debounce APPROACHING already uses before
                     # declaring CORRECT - a single good sample amid noisy
                     # readings near the boundary shouldn't be enough to
-                    # flash green, only to have the next bad sample bounce
-                    # it right back to red a second later.
+                    # commit CORRECT, only to have the next bad sample
+                    # bounce it right back a second later. The display
+                    # below already shows solid red live regardless.
                     if settle_start is None:
                         settle_start = time.monotonic()
                     elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
@@ -549,7 +595,7 @@ def run():
                 # Parked too close and stopped: same rationale as
                 # APPROACHING's stall check above - without this, a car left
                 # sitting too close polls fast and stays fully awake,
-                # showing solid red, forever. See design doc "Transitions",
+                # blinking red, forever. See design doc "Transitions",
                 # 2026-08-05.
                 if stall_ref_mm is None or d is None or abs(d - stall_ref_mm) >= STALL_DELTA_MM:
                     stall_ref_mm = d
@@ -560,7 +606,24 @@ def run():
                     show_color(COLOR_OFF)
                     debug("-> PARKED_WRONG (stalled too close, dark)")
                     break
-                time.sleep(ACTIVE_POLL_S)
+                poll_until = time.monotonic() + ACTIVE_POLL_S
+                if in_tolerance(d, home_mm):
+                    show_color(COLOR_CORRECT)
+                    blink_on = True  # next blink (if any) starts "on"
+                    while time.monotonic() < poll_until:
+                        if button_pressed():
+                            break
+                        time.sleep(BLINK_TICK_S)
+                else:
+                    while time.monotonic() < poll_until:
+                        if button_pressed():
+                            break
+                        now = time.monotonic()
+                        if now >= next_toggle:
+                            blink_on = not blink_on
+                            show_color(COLOR_TOO_CLOSE if blink_on else COLOR_OFF)
+                            next_toggle = now + TOO_CLOSE_BLINK_PERIOD_S / 2.0
+                        time.sleep(BLINK_TICK_S)
 
         elif state == STATE_PARKED_WRONG:
             # Settled somewhere that isn't home - too close, or short of
@@ -600,13 +663,17 @@ def run():
                     and abs(d - parked_wrong_entry_mm) >= STALL_DELTA_MM
                 ):
                     # Moved enough to be worth live feedback again, but not
-                    # enough yet to land in a decisive bucket - resume
-                    # APPROACHING's fast polling and its own dispatch
-                    # rather than staying dark and silent while someone is
-                    # actively repositioning the car.
+                    # enough yet to land in a decisive bucket - resume fast
+                    # polling rather than staying dark and silent while
+                    # someone is actively repositioning the car. Picks
+                    # GETTING_CLOSE over APPROACHING if the current reading
+                    # is already in the near zone, same classify-from-a-
+                    # real-reading principle as classify_boot_state() -
+                    # otherwise a car that stalled close in would wake up
+                    # showing green ("far") when it's actually nearby.
                     settle_start = None
-                    state = STATE_APPROACHING
-                    debug("-> APPROACHING (movement resumed from PARKED_WRONG)")
+                    state = STATE_GETTING_CLOSE if within_near(d, home_mm) else STATE_APPROACHING
+                    debug("-> {} (movement resumed from PARKED_WRONG)".format(state))
                     break
                 else:
                     settle_start = None
