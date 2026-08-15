@@ -31,6 +31,18 @@
 # design doc "On-board logging" for the write-access mechanic this
 # depends on.
 #
+# 2026-08-15: first real drive (logging finally working, see above).
+# Confirmed a real gap: APPROACHING/GETTING_CLOSE/TOO_CLOSE's "did we
+# leave" check had no debounce at all, so a single noisy or None reading
+# could drop straight to EMPTY_IDLE (dark) mid-arrival - matches "green
+# flashed on then immediately dark again" exactly. All three now use the
+# same DEPART_DEBOUNCE_S confirmation everywhere else already used.
+# Also widened TOLERANCE_MM (75->200) and NEAR_MARGIN_MM (500->750): the
+# stop zone was too narrow for any real reaction time, and yellow's true
+# width (NEAR_MARGIN_MM minus TOLERANCE_MM) would have shrunk if only
+# TOLERANCE_MM moved. NOT YET RE-TESTED on hardware. See design doc
+# Transitions, 2026-08-15.
+#
 # Needs these libraries in CIRCUITPY/lib:
 #   adafruit_vl53l1x.mpy
 #   neopixel.mpy
@@ -50,7 +62,15 @@ import neopixel
 # These are starting guesses, not measured values. Expect to retune on the
 # bench once real distance traces are logged.
 # ---------------------------------------------------------------------------
-TOLERANCE_MM = 75  # +/- around home = "correct" zone
+# Widened from 75 to 200, 2026-08-15, after the first real drive: a
+# 150mm-wide stop zone leaves almost no margin for reaction time at any
+# real approach speed - even a slow 0.5 m/s creep crosses 150mm in 0.3s,
+# well under typical perception-reaction time. Driver reported braking
+# as soon as red appeared but still overshot into TOO_CLOSE most of the
+# time. 400mm total width gives real stopping room without losing the
+# spot's precision by much. Still a starting guess - see design doc
+# Transitions and Distance parameters, 2026-08-15.
+TOLERANCE_MM = 200  # +/- around home = "correct" zone
 APPROACH_MARGIN_MM = 1500  # how far out "approaching" starts, beyond home
 # Back to the real garage value (was temporarily 800 for desk testing, since
 # a low ceiling couldn't reflect a reading past home + 1500 indoors). Revert
@@ -93,7 +113,18 @@ ACTIVE_POLL_S = 0.15  # how often we sample while actively tracking a car
 # and larger than TOLERANCE_MM (where red starts). Starting guess,
 # unmeasured against a real approach - see design doc Transitions and
 # Distance parameters.
-NEAR_MARGIN_MM = 500
+# Widened from 500 to 750, 2026-08-15: the yellow band's actual width is
+# NEAR_MARGIN_MM minus TOLERANCE_MM, so widening TOLERANCE_MM alone
+# would have squeezed yellow narrower, not wider. First real drive
+# reported never seeing yellow at all - some of that is the intended
+# "roll straight through without pausing" behavior when closing distance
+# fast, but a yellow band that only spans a few hundred mm was also
+# likely just too brief to register at any real speed. Widened alongside
+# TOLERANCE_MM so yellow keeps a real ~550mm of room instead of shrinking
+# to ~300mm. Still > TOLERANCE_MM (200) and < APPROACH_MARGIN_MM (1500),
+# per the constraint above. Starting guess - see design doc Transitions
+# and Distance parameters, 2026-08-15.
+NEAR_MARGIN_MM = 750
 BLINK_TICK_S = 0.02  # how finely blink timing is checked between sensor reads
 TOO_CLOSE_BLINK_PERIOD_S = 0.5  # full on/off cycle for "you've gone too far"
 
@@ -460,37 +491,49 @@ def run():
             settle_start = None
             stall_ref_mm = None
             stall_start = None
+            depart_start = None
             while True:
                 if button_pressed():
                     break
                 d = read_distance_mm()
                 debug("APPROACHING d={}".format(d))
                 if not within_approach(d, home_mm):
-                    # Backed out or gave up before arriving. No indication -
-                    # this is the "ignore a car that's leaving" case; it
-                    # never reached CORRECT or TOO_CLOSE, so there's nothing
-                    # to walk back.
-                    state = STATE_EMPTY_IDLE
-                    show_color(COLOR_OFF)
-                    debug("-> EMPTY_IDLE (backed out before arriving)")
-                    break
-                if in_tolerance(d, home_mm):
-                    if settle_start is None:
-                        settle_start = time.monotonic()
-                    elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
-                        state = STATE_CORRECT
-                        debug("-> CORRECT")
+                    # A single noisy or None reading isn't enough to declare
+                    # a real departure and go dark. Real-hardware test
+                    # 2026-08-15 (first actual drive) showed exactly this
+                    # gap: green flashed on, then immediately went dark
+                    # again, well before the car had actually backed out -
+                    # this check had no debounce at all, unlike almost
+                    # every other transition in the state machine. Same
+                    # DEPART_DEBOUNCE_S confirmation those all use. See
+                    # design doc Transitions, 2026-08-15.
+                    if depart_start is None:
+                        depart_start = time.monotonic()
+                    elif time.monotonic() - depart_start >= DEPART_DEBOUNCE_S:
+                        state = STATE_EMPTY_IDLE
+                        show_color(COLOR_OFF)
+                        debug("-> EMPTY_IDLE (backed out before arriving)")
                         break
-                elif d < home_mm - TOLERANCE_MM:
-                    state = STATE_TOO_CLOSE
-                    debug("-> TOO_CLOSE")
-                    break
-                elif within_near(d, home_mm):
-                    state = STATE_GETTING_CLOSE
-                    debug("-> GETTING_CLOSE")
-                    break
+                    settle_start = None
                 else:
-                    settle_start = None  # bounced back out of the band, reset
+                    depart_start = None  # back within range - false alarm
+                    if in_tolerance(d, home_mm):
+                        if settle_start is None:
+                            settle_start = time.monotonic()
+                        elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
+                            state = STATE_CORRECT
+                            debug("-> CORRECT")
+                            break
+                    elif d < home_mm - TOLERANCE_MM:
+                        state = STATE_TOO_CLOSE
+                        debug("-> TOO_CLOSE")
+                        break
+                    elif within_near(d, home_mm):
+                        state = STATE_GETTING_CLOSE
+                        debug("-> GETTING_CLOSE")
+                        break
+                    else:
+                        settle_start = None  # bounced back out of the band, reset
                 # Parked short and stopped: still within the approach zone,
                 # never reaching tolerance or overshooting, and not moving
                 # anymore either - a driver who pulled in short of home and
@@ -518,36 +561,45 @@ def run():
             settle_start = None
             stall_ref_mm = None
             stall_start = None
+            depart_start = None
             while True:
                 if button_pressed():
                     break
                 d = read_distance_mm()
                 debug("GETTING_CLOSE d={}".format(d))
                 if not within_approach(d, home_mm):
-                    state = STATE_EMPTY_IDLE
-                    show_color(COLOR_OFF)
-                    debug("-> EMPTY_IDLE (backed out before arriving)")
-                    break
-                if in_tolerance(d, home_mm):
-                    if settle_start is None:
-                        settle_start = time.monotonic()
-                    elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
-                        state = STATE_CORRECT
-                        debug("-> CORRECT")
+                    # Same debounce-before-going-dark fix as APPROACHING's,
+                    # 2026-08-15 - see design doc Transitions.
+                    if depart_start is None:
+                        depart_start = time.monotonic()
+                    elif time.monotonic() - depart_start >= DEPART_DEBOUNCE_S:
+                        state = STATE_EMPTY_IDLE
+                        show_color(COLOR_OFF)
+                        debug("-> EMPTY_IDLE (backed out before arriving)")
                         break
-                elif d < home_mm - TOLERANCE_MM:
-                    state = STATE_TOO_CLOSE
-                    debug("-> TOO_CLOSE")
-                    break
-                elif not within_near(d, home_mm):
-                    # Backed off enough to no longer be "close" - drop
-                    # back to the far/green phase rather than staying
-                    # yellow all the way out to the approach threshold.
-                    state = STATE_APPROACHING
-                    debug("-> APPROACHING (backed off from GETTING_CLOSE)")
-                    break
-                else:
                     settle_start = None
+                else:
+                    depart_start = None
+                    if in_tolerance(d, home_mm):
+                        if settle_start is None:
+                            settle_start = time.monotonic()
+                        elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
+                            state = STATE_CORRECT
+                            debug("-> CORRECT")
+                            break
+                    elif d < home_mm - TOLERANCE_MM:
+                        state = STATE_TOO_CLOSE
+                        debug("-> TOO_CLOSE")
+                        break
+                    elif not within_near(d, home_mm):
+                        # Backed off enough to no longer be "close" - drop
+                        # back to the far/green phase rather than staying
+                        # yellow all the way out to the approach threshold.
+                        state = STATE_APPROACHING
+                        debug("-> APPROACHING (backed off from GETTING_CLOSE)")
+                        break
+                    else:
+                        settle_start = None
                 # Same stall rationale as APPROACHING's - without this a
                 # car that pulls into the "getting close" zone and stops
                 # short would poll fast, fully awake, forever.
@@ -617,6 +669,7 @@ def run():
             settle_start = None
             stall_ref_mm = None
             stall_start = None
+            depart_start = None
             blink_on = True
             next_toggle = time.monotonic()
             while True:
@@ -625,25 +678,37 @@ def run():
                 d = read_distance_mm()
                 debug("TOO_CLOSE d={}".format(d))
                 if not within_approach(d, home_mm):
-                    state = STATE_EMPTY_IDLE
-                    show_color(COLOR_OFF)
-                    debug("-> EMPTY_IDLE (backed all the way out)")
-                    break
-                if in_tolerance(d, home_mm):
-                    # Same settle debounce APPROACHING already uses before
-                    # declaring CORRECT - a single good sample amid noisy
-                    # readings near the boundary shouldn't be enough to
-                    # commit CORRECT, only to have the next bad sample
-                    # bounce it right back a second later. The display
-                    # below already shows solid red live regardless.
-                    if settle_start is None:
-                        settle_start = time.monotonic()
-                    elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
-                        state = STATE_CORRECT
-                        debug("-> CORRECT (corrected from too close)")
+                    # Same gap as APPROACHING/GETTING_CLOSE had, and the
+                    # exact one already flagged here in the 2026-08-12
+                    # trace (Next steps item 8): a single None/noisy
+                    # sample was enough to declare a real departure with
+                    # zero debounce. Fixed the same way, 2026-08-15 - see
+                    # design doc Transitions.
+                    if depart_start is None:
+                        depart_start = time.monotonic()
+                    elif time.monotonic() - depart_start >= DEPART_DEBOUNCE_S:
+                        state = STATE_EMPTY_IDLE
+                        show_color(COLOR_OFF)
+                        debug("-> EMPTY_IDLE (backed all the way out)")
                         break
+                    settle_start = None
                 else:
-                    settle_start = None  # bounced back out, reset
+                    depart_start = None
+                    if in_tolerance(d, home_mm):
+                        # Same settle debounce APPROACHING already uses before
+                        # declaring CORRECT - a single good sample amid noisy
+                        # readings near the boundary shouldn't be enough to
+                        # commit CORRECT, only to have the next bad sample
+                        # bounce it right back a second later. The display
+                        # below already shows solid red live regardless.
+                        if settle_start is None:
+                            settle_start = time.monotonic()
+                        elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
+                            state = STATE_CORRECT
+                            debug("-> CORRECT (corrected from too close)")
+                            break
+                    else:
+                        settle_start = None  # bounced back out, reset
                 # Parked too close and stopped: same rationale as
                 # APPROACHING's stall check above - without this, a car left
                 # sitting too close polls fast and stays fully awake,
