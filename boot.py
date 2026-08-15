@@ -3,30 +3,45 @@
 # CircuitPython can't let a connected computer AND the running code both
 # write to CIRCUITPY at the same time. By default the computer gets write
 # access (so you can edit code.py normally) and the running code's own
-# file writes are blocked. This flips that around, so code.py's on-board
-# logging (see the LOG_TO_FILE bits in code.py) can actually write - needed
-# for a run with nothing plugged in to watch the serial console.
+# file writes are blocked. This flips that around when appropriate, so
+# code.py's on-board logging (see the LOG_TO_FILE bits in code.py) can
+# actually write - needed for a run with nothing plugged in to watch the
+# serial console.
 #
-# Hold the calibration button down while powering on or resetting to skip
-# this and keep the normal, computer-writable mode for editing code.py.
-# Release it - the ordinary case for an untethered test run - and the
-# filesystem switches over so logging works.
+# 2026-08-15: replaced a button-based check that turned out to be unsafe
+# on this hardware. board.BUTTON is GPIO0, which on the ESP32-S3 is also
+# the chip's own hardware bootloader-select pin: holding it low across
+# ANY reset - the physical RESET button or a power-on - tells the chip's
+# ROM to drop into its serial download bootloader instead of ever
+# starting CircuitPython, before boot.py or anything in this file gets a
+# chance to run. That's exactly the documented, intentional way to enter
+# that mode ("hold BOOT, press and release RESET, release BOOT" - see
+# Adafruit's QT Py ESP32-S3 docs). There was never a safe way to check
+# this button from boot.py in the first place: any reset gesture that
+# could set it would already have diverted the chip first. Confirmed by
+# a real failure the same day: following what was believed to be the
+# "get write access back" procedure made the board stop appearing as
+# CIRCUITPY at all - it was sitting in the ROM bootloader, not running
+# CircuitPython. See design doc "On-board logging" for the full account.
 #
-# See design doc "On-board logging" for the full explanation, including
-# how to get the log back out afterward (short version: just plugging the
-# board into a computer is enough to read log.txt; the button trick above
-# is only needed to go back to editing code.py).
+# Replaced with a check that has nothing to do with GPIO0: whether a USB
+# host is actually present (supervisor.runtime.usb_connected). Plugged
+# into a computer -> leave the drive normally computer-writable, same as
+# a board with no boot.py at all - no gesture needed to edit code.py.
+# Running untethered on the wall adapter (no host) -> hand write access
+# to the running code so on-board logging works. Matches the real
+# workflow (edit at a desk, run standalone in the garage) with no manual
+# step in either direction. Not yet confirmed on hardware whether
+# usb_connected reflects reality reliably this early in boot - worth
+# watching, see design doc Next steps.
 
-import board
-import digitalio
 import storage
+import supervisor
 
-button = digitalio.DigitalInOut(board.BUTTON)
-button.switch_to_input(pull=digitalio.Pull.UP)
-
-if button.value:
-    # Not held down at boot: assume an untethered run. Hand write access
-    # to the running code so it can log to a file.
+if not supervisor.runtime.usb_connected:
+    # No host present - assume an untethered run. Hand write access to
+    # the running code so it can log to a file.
     storage.remount("/", readonly=False)
-# Held down at boot: do nothing, leave the drive computer-writable so
-# code.py can still be edited normally.
+# USB host present - leave the drive normally computer-writable so
+# code.py can be edited as usual. No button, no gesture, no risk of
+# tripping the ROM bootloader.
