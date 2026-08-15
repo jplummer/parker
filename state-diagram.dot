@@ -17,7 +17,7 @@ digraph parker_state_machine {
     fontname="Helvetica";
     fontsize=11;
     labelloc="t";
-    label="Parker state machine (as of 2026-08-12, four-color scheme)";
+    label="Parker state machine (as of 2026-08-15, background-relative detection)";
     node [fontname="Helvetica", fontsize=11, shape=box, style="rounded,filled", fillcolor="#f5f5f5"];
     edge [fontname="Helvetica", fontsize=9, color="#666666"];
 
@@ -35,16 +35,29 @@ digraph parker_state_machine {
     SettingDistance [shape=box, style="rounded,dashed", fillcolor=white,
                       label="SettingDistance\n(not a peer state - a function\ncall that runs from any state)"];
 
-    // Boot classification, 2026-08-12 fix: one real reading decides the
-    // starting state instead of always assuming PARKED_IDLE.
-    start -> EMPTY_IDLE    [label="no home_mm saved yet"];
+    // Boot classification, 2026-08-12 fix, narrowed 2026-08-15: one real
+    // reading decides the starting state instead of always assuming
+    // PARKED_IDLE - but with no learned background yet this early, only
+    // the close-in states are trusted; a far reading falls back to
+    // EMPTY_IDLE and lets the live background check (below) pick it up
+    // within about a second instead of guessing.
+    start -> EMPTY_IDLE    [label="no home_mm saved yet,\nor boot reading is far/None"];
     start -> PARKED_IDLE   [label="boot reading: in tolerance"];
-    start -> APPROACHING   [label="boot reading: within approach zone"];
     start -> GETTING_CLOSE [label="boot reading: within near zone"];
     start -> TOO_CLOSE     [label="boot reading: closer than tolerance"];
 
-    EMPTY_IDLE    -> APPROACHING   [label="object closer than approach threshold"];
-    APPROACHING   -> EMPTY_IDLE    [label="trend reverses, exits approach threshold"];
+    // Approach detection, redesigned 2026-08-15: EMPTY_IDLE learns
+    // background_mm (what the empty bay looks like) on every idle poll
+    // and compares live readings against it (is_present()), instead of
+    // a fixed distance from home. Replaces APPROACH_MARGIN_MM entirely -
+    // see design doc Transitions. Detected readings classify straight
+    // into whichever state actually fits, same as boot classification.
+    EMPTY_IDLE -> APPROACHING   [label="present relative to background\n(is_present), far zone"];
+    EMPTY_IDLE -> GETTING_CLOSE [label="present relative to background,\nalready within near zone"];
+    EMPTY_IDLE -> TOO_CLOSE     [label="present relative to background,\nalready closer than tolerance"];
+    EMPTY_IDLE -> PARKED_IDLE   [label="present relative to background,\nalready in tolerance band"];
+
+    APPROACHING   -> EMPTY_IDLE    [label="no longer present relative to\nbackground, confirmed (DEPART_DEBOUNCE_S)"];
     APPROACHING   -> GETTING_CLOSE [label="crosses NEAR_MARGIN_MM"];
     APPROACHING   -> CORRECT       [label="settles in tolerance band\n(SETTLE_DEBOUNCE_S) - live red shows\ninstantly on any in-tolerance sample"];
     APPROACHING   -> TOO_CLOSE     [label="passes home, keeps closing"];
@@ -61,17 +74,17 @@ digraph parker_state_machine {
     CORRECT -> LEAVING     [label="left tolerance during acknowledgment"];
 
     TOO_CLOSE -> CORRECT      [label="driver corrects position\n(SETTLE_DEBOUNCE_S) - live solid red\nshows instantly on recovery"];
-    TOO_CLOSE -> EMPTY_IDLE   [label="backs out past approach threshold"];
+    TOO_CLOSE -> EMPTY_IDLE   [label="no longer present relative to\nbackground, confirmed (DEPART_DEBOUNCE_S)"];
     TOO_CLOSE -> PARKED_WRONG [label="holds still past STALL_TIMEOUT_S"];
 
     PARKED_WRONG -> CORRECT       [label="settles in tolerance band\n(SETTLE_DEBOUNCE_S)"];
     PARKED_WRONG -> TOO_CLOSE     [label="gets closer than tolerance"];
-    PARKED_WRONG -> EMPTY_IDLE    [label="exits approach threshold"];
+    PARKED_WRONG -> EMPTY_IDLE    [label="no longer present relative\nto background"];
     PARKED_WRONG -> GETTING_CLOSE [label="moves STALL_DELTA_MM, within\nnear zone, still undecided"];
     PARKED_WRONG -> APPROACHING   [label="moves STALL_DELTA_MM, outside\nnear zone, still undecided"];
 
     PARKED_IDLE -> LEAVING [label="exits tolerance band, confirmed\n(PARKED_EXIT_DEBOUNCE_S)"];
-    LEAVING -> EMPTY_IDLE  [label="exceeds approach threshold, confirmed\n(DEPART_DEBOUNCE_S)"];
+    LEAVING -> EMPTY_IDLE  [label="no longer present relative to\nbackground, confirmed (DEPART_DEBOUNCE_S)"];
     LEAVING -> CORRECT     [label="re-enters tolerance band\n(SETTLE_DEBOUNCE_S)"];
     LEAVING -> TOO_CLOSE   [label="gets closer instead of farther"];
 

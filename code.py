@@ -71,11 +71,26 @@ import neopixel
 # spot's precision by much. Still a starting guess - see design doc
 # Transitions and Distance parameters, 2026-08-15.
 TOLERANCE_MM = 200  # +/- around home = "correct" zone
-APPROACH_MARGIN_MM = 1500  # how far out "approaching" starts, beyond home
-# Back to the real garage value (was temporarily 800 for desk testing, since
-# a low ceiling couldn't reflect a reading past home + 1500 indoors). Revert
-# to 800-ish again only if testing on a desk; 1500 is correct for tonight's
-# real-garage test and is still the starting-guess value pending real data.
+
+# Retired 2026-08-15: APPROACH_MARGIN_MM (a fixed "start caring at
+# home + 1500mm" distance). First real drive showed the device lighting
+# up late, well after the car was already deep in the bay - the fixed
+# margin was always going to be a guess against actual garage depth,
+# needing hand-tuning per installation. Jon's idea: the sensor already
+# sees a consistent reading when the bay is empty (the door, or nothing
+# in range at all) - compare against THAT instead of a fixed distance
+# from home, and detect a car the moment it's meaningfully closer than
+# whatever "empty" currently looks like. No configuration needed, and it
+# detects across the sensor's full real range (confirmed >= ~2.9m from
+# the 2026-08-14 walk test log) instead of being capped at 1.5m.
+#
+# APPROACH_DELTA_MM is how much closer than the learned background
+# counts as "something's here." Needs to comfortably clear normal
+# sensor noise (readings have jittered by a few tens of mm at a fixed
+# distance in every log so far) without being so large it misses a real
+# car. Starting guess, unmeasured - see design doc Transitions and
+# Distance parameters, 2026-08-15.
+APPROACH_DELTA_MM = 300
 SETTLE_DEBOUNCE_S = 1.5  # must hold inside tolerance this long to call it CORRECT
 DEPART_DEBOUNCE_S = 1.0  # must hold outside approach zone this long to call it EMPTY
 PARKED_EXIT_DEBOUNCE_S = 2.0  # must hold out of tolerance this long before leaving PARKED_IDLE
@@ -109,10 +124,9 @@ ACTIVE_POLL_S = 0.15  # how often we sample while actively tracking a car
 # talking it through with a few people: green ("I see you") -> yellow
 # ("you're getting close") -> red ("stop here") -> blinking red ("you've
 # gone too far"). NEAR_MARGIN_MM is the new threshold between green and
-# yellow - must be smaller than APPROACH_MARGIN_MM (where green starts)
-# and larger than TOLERANCE_MM (where red starts). Starting guess,
-# unmeasured against a real approach - see design doc Transitions and
-# Distance parameters.
+# yellow, measured from home - must be larger than TOLERANCE_MM (where
+# red starts). Starting guess, unmeasured against a real approach - see
+# design doc Transitions and Distance parameters.
 # Widened from 500 to 750, 2026-08-15: the yellow band's actual width is
 # NEAR_MARGIN_MM minus TOLERANCE_MM, so widening TOLERANCE_MM alone
 # would have squeezed yellow narrower, not wider. First real drive
@@ -121,9 +135,8 @@ ACTIVE_POLL_S = 0.15  # how often we sample while actively tracking a car
 # fast, but a yellow band that only spans a few hundred mm was also
 # likely just too brief to register at any real speed. Widened alongside
 # TOLERANCE_MM so yellow keeps a real ~550mm of room instead of shrinking
-# to ~300mm. Still > TOLERANCE_MM (200) and < APPROACH_MARGIN_MM (1500),
-# per the constraint above. Starting guess - see design doc Transitions
-# and Distance parameters, 2026-08-15.
+# to ~300mm. Still > TOLERANCE_MM (200). Starting guess - see design doc
+# Transitions and Distance parameters, 2026-08-15.
 NEAR_MARGIN_MM = 750
 BLINK_TICK_S = 0.02  # how finely blink timing is checked between sensor reads
 TOO_CLOSE_BLINK_PERIOD_S = 0.5  # full on/off cycle for "you've gone too far"
@@ -366,15 +379,56 @@ def in_tolerance(d_mm, home_mm):
     return d_mm is not None and abs(d_mm - home_mm) <= TOLERANCE_MM
 
 
-def within_approach(d_mm, home_mm):
-    return d_mm is not None and d_mm <= (home_mm + APPROACH_MARGIN_MM)
-
-
 def within_near(d_mm, home_mm):
     """True once the reading has crossed into the "getting close" (yellow)
     zone - closer than NEAR_MARGIN_MM but not yet in tolerance. Always
-    False for d_mm=None, same as within_approach."""
+    False for d_mm=None."""
     return d_mm is not None and d_mm <= (home_mm + NEAR_MARGIN_MM)
+
+
+def is_present(d_mm, background_mm):
+    """True if d_mm represents something meaningfully closer than the
+    learned empty-bay background - i.e., something's here that wasn't
+    before. Replaces the old fixed within_approach(d, home_mm) check,
+    2026-08-15 - see design doc Transitions for why.
+
+    A real reading where none was expected (background_mm is None -
+    nothing in range when the bay's empty, e.g. door open) always
+    counts as present. A real reading meaningfully closer than a real
+    background also counts. A None reading never counts - nothing
+    detected can't be "present," regardless of background.
+
+    Used both directions: EMPTY_IDLE calls this to decide whether
+    something new has arrived, and every other active state calls it
+    (with the same background_mm, read-only there) to decide whether
+    whatever it was tracking is still around. Same rule, same
+    background, both ends of the same decision."""
+    if d_mm is None:
+        return False
+    if background_mm is None:
+        return True
+    return (background_mm - d_mm) >= APPROACH_DELTA_MM
+
+
+def classify_from_reading(d_mm, home_mm):
+    """Given an already-taken reading and the calibrated home distance,
+    decide which close-in state it implies, or None if nothing
+    meaningful was read (d_mm is None). Deliberately does NOT have an
+    APPROACHING fallback - unlike is_present() above, this has no
+    background to compare against, so a far reading here can't be
+    distinguished from the bay's normal empty view. Callers that need
+    an APPROACHING outcome get there through is_present() once a
+    background exists, not through this function. Shared by boot
+    classification and PARKED_WRONG's wake-on-movement check."""
+    if d_mm is None:
+        return None
+    if in_tolerance(d_mm, home_mm):
+        return STATE_PARKED_IDLE
+    if d_mm < home_mm - TOLERANCE_MM:
+        return STATE_TOO_CLOSE
+    if within_near(d_mm, home_mm):
+        return STATE_GETTING_CLOSE
+    return None
 
 
 def classify_boot_state(home_mm):
@@ -386,20 +440,21 @@ def classify_boot_state(home_mm):
     into APPROACHING - up to 30+ seconds of no feedback during a live
     arrival. See design doc Transitions, 2026-08-12, for the real trace
     this was found from. One real reading, taken immediately, is enough
-    to start in the right place instead of guessing."""
+    to start in the right place instead of guessing.
+
+    Deliberately conservative about APPROACHING, 2026-08-15: there's no
+    learned background yet this early, so a far reading here can't be
+    told apart from the bay's ordinary empty view (e.g. a closed garage
+    door). Only classifies the close-in states, where being wrong is
+    expensive (the original bug this function exists to fix); anything
+    else falls back to EMPTY_IDLE, and the live background-relative
+    check in run()'s main loop picks up a real approach within about a
+    second regardless. See design doc Transitions, 2026-08-15."""
     if home_mm is None:
         return STATE_EMPTY_IDLE
     d = read_distance_mm()
     debug("boot classification reading: d={}".format(d))
-    if in_tolerance(d, home_mm):
-        return STATE_PARKED_IDLE
-    if d is not None and d < home_mm - TOLERANCE_MM:
-        return STATE_TOO_CLOSE
-    if within_near(d, home_mm):
-        return STATE_GETTING_CLOSE
-    if within_approach(d, home_mm):
-        return STATE_APPROACHING
-    return STATE_EMPTY_IDLE
+    return classify_from_reading(d, home_mm) or STATE_EMPTY_IDLE
 
 
 def run():
@@ -417,6 +472,16 @@ def run():
     home_mm = load_home_distance()
     state = classify_boot_state(home_mm)
     parked_wrong_entry_mm = None  # reading that triggered the last PARKED_WRONG entry
+    # What the bay looks like with nothing in it - a real distance (the
+    # door, a wall) or None (nothing in range). Learned live from
+    # EMPTY_IDLE below, not persisted across boots like home_mm: it can
+    # legitimately change (door open vs closed) and relearning it costs
+    # nothing, so starting fresh each boot is the right call, not a
+    # limitation. Starts unknown; is_present() treats an unknown
+    # background as "trust anything real," so nothing goes undetected
+    # while it's still being learned. See design doc Transitions,
+    # 2026-08-15.
+    background_mm = None
     reset_reason = microcontroller.cpu.reset_reason
     debug(
         "startup: state={} home_mm={} reset_reason={}".format(
@@ -440,10 +505,23 @@ def run():
                 continue
             d = read_distance_mm()
             log_reading("EMPTY_IDLE", d)
-            if within_approach(d, home_mm):
-                state = STATE_APPROACHING
-                debug("-> APPROACHING")
+            if is_present(d, background_mm):
+                # Something's meaningfully closer than the learned empty-bay
+                # background - classify from the reading itself, same
+                # principle as boot classification: a car that's already
+                # close by the time it's first detected (e.g. background
+                # was learned close because of a nearby obstruction) can
+                # land straight in GETTING_CLOSE/TOO_CLOSE instead of
+                # forcing everything through APPROACHING first. See design
+                # doc Transitions, 2026-08-15.
+                state = classify_from_reading(d, home_mm) or STATE_APPROACHING
+                debug("-> {} (background was {})".format(state, background_mm))
             else:
+                # Confirmed still empty - this reading IS the current
+                # background. Updates every idle poll (not just once) so a
+                # changed empty-bay view (e.g. the door opening or closing)
+                # gets picked up rather than sticking to a stale value.
+                background_mm = d
                 light_sleep(IDLE_POLL_S)
 
         elif state == STATE_PARKED_IDLE:
@@ -497,7 +575,7 @@ def run():
                     break
                 d = read_distance_mm()
                 debug("APPROACHING d={}".format(d))
-                if not within_approach(d, home_mm):
+                if not is_present(d, background_mm):
                     # A single noisy or None reading isn't enough to declare
                     # a real departure and go dark. Real-hardware test
                     # 2026-08-15 (first actual drive) showed exactly this
@@ -567,7 +645,7 @@ def run():
                     break
                 d = read_distance_mm()
                 debug("GETTING_CLOSE d={}".format(d))
-                if not within_approach(d, home_mm):
+                if not is_present(d, background_mm):
                     # Same debounce-before-going-dark fix as APPROACHING's,
                     # 2026-08-15 - see design doc Transitions.
                     if depart_start is None:
@@ -641,7 +719,7 @@ def run():
                     if leave_start is None:
                         leave_start = time.monotonic()
                     elif time.monotonic() - leave_start >= DEPART_DEBOUNCE_S:
-                        if not within_approach(d, home_mm):
+                        if not is_present(d, background_mm):
                             next_state = STATE_EMPTY_IDLE
                             debug("-> EMPTY_IDLE (left during acknowledgment)")
                         elif d is not None and d < home_mm - TOLERANCE_MM:
@@ -677,7 +755,7 @@ def run():
                     break
                 d = read_distance_mm()
                 debug("TOO_CLOSE d={}".format(d))
-                if not within_approach(d, home_mm):
+                if not is_present(d, background_mm):
                     # Same gap as APPROACHING/GETTING_CLOSE had, and the
                     # exact one already flagged here in the 2026-08-12
                     # trace (Next steps item 8): a single None/noisy
@@ -770,7 +848,7 @@ def run():
                     state = STATE_TOO_CLOSE
                     debug("-> TOO_CLOSE (from PARKED_WRONG)")
                     break
-                elif not within_approach(d, home_mm):
+                elif not is_present(d, background_mm):
                     state = STATE_EMPTY_IDLE
                     debug("-> EMPTY_IDLE (from PARKED_WRONG)")
                     break
@@ -833,7 +911,7 @@ def run():
                     state = STATE_TOO_CLOSE
                     debug("-> TOO_CLOSE (nudged closer instead of leaving)")
                     break
-                elif not within_approach(d, home_mm):
+                elif not is_present(d, background_mm):
                     settle_start = None
                     if depart_start is None:
                         depart_start = time.monotonic()
