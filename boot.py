@@ -31,17 +31,46 @@
 # Running untethered on the wall adapter (no host) -> hand write access
 # to the running code so on-board logging works. Matches the real
 # workflow (edit at a desk, run standalone in the garage) with no manual
-# step in either direction. Not yet confirmed on hardware whether
-# usb_connected reflects reality reliably this early in boot - worth
-# watching, see design doc Next steps.
+# step in either direction.
+#
+# 2026-08-17: confirmed on hardware that a single check here isn't
+# enough. A computer was plugged in and CIRCUITPY still came up
+# read-only from the computer's side. Root cause, per Adafruit's own
+# docs: usb_connected "Returns the USB enumeration status" - not just
+# whether a cable is physically connected. Enumeration is a real
+# handshake with the host that takes measurable time, and boot.py runs
+# right at the start of boot, before that handshake necessarily
+# finishes - checking once, immediately, can read False with a computer
+# sitting right there. Fixed by polling for up to USB_ENUM_TIMEOUT_S
+# instead of checking once: breaks out the moment enumeration completes,
+# so a genuinely connected computer sees close to zero extra delay. A
+# truly standalone run (no host at all) has no way to detect its own
+# absence early, so it pays the full timeout once, at boot - a
+# one-time, once-per-hard-reset cost, worth it against getting
+# write-access mode wrong. USB_ENUM_TIMEOUT_S is a starting guess, same
+# status as the rest of this project's timing constants - see design
+# doc "On-board logging", 2026-08-17, and Next steps.
 
+import time
 import storage
 import supervisor
 
-if not supervisor.runtime.usb_connected:
-    # No host present - assume an untethered run. Hand write access to
-    # the running code so it can log to a file.
+USB_ENUM_TIMEOUT_S = 3.0
+USB_POLL_INTERVAL_S = 0.1
+
+host_present = False
+elapsed = 0.0
+while elapsed < USB_ENUM_TIMEOUT_S:
+    if supervisor.runtime.usb_connected:
+        host_present = True
+        break
+    time.sleep(USB_POLL_INTERVAL_S)
+    elapsed += USB_POLL_INTERVAL_S
+
+if not host_present:
+    # No host detected within the timeout - assume an untethered run.
+    # Hand write access to the running code so it can log to a file.
     storage.remount("/", readonly=False)
-# USB host present - leave the drive normally computer-writable so
-# code.py can be edited as usual. No button, no gesture, no risk of
-# tripping the ROM bootloader.
+# Host detected - leave the drive normally computer-writable so code.py
+# can be edited as usual. No button, no gesture, no risk of tripping the
+# ROM bootloader.
