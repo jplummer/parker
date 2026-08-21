@@ -42,3 +42,7 @@ No breadboard, no soldering, no external LEDs or button yet — everything in ph
 5. Swap in the real `code.py` and start testing against an actual car.
 
 Full detail on each step, plus what to do when something goes wrong, is in the design doc.
+
+## License
+
+Licensed under [PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/).
