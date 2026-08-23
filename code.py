@@ -43,6 +43,28 @@
 # TOLERANCE_MM moved. NOT YET RE-TESTED on hardware. See design doc
 # Transitions, 2026-08-15.
 #
+# 2026-08-15, later same day: replaced the fixed APPROACH_MARGIN_MM with
+# a learned empty-bay background (is_present(), background_mm) - no
+# configuration needed, detects across the sensor's full real range
+# instead of a guessed 1.5m. Confirmed running correctly on real hardware
+# 2026-08-17. See design doc Transitions.
+#
+# 2026-08-18: real driving feedback (two trips) showed green coming on
+# late and crossing into yellow almost immediately - EMPTY_IDLE was
+# silently re-learning background_mm the instant the garage door opened,
+# so the door-opening event itself produced no reaction, only the car
+# eventually did. Added door_opened(), the farther-direction counterpart
+# to is_present(): a meaningful farther jump (the door opening, in a
+# door-facing mount) now triggers APPROACHING immediately, without
+# updating background_mm, so the old reference point is still there to
+# correctly recognize the actual car once it's closer than that. If
+# nothing follows, the existing DEPART_DEBOUNCE_S path backs it out to
+# EMPTY_IDLE on its own. Every "-> EMPTY_IDLE" transition now re-seeds
+# background_mm to the confirming reading, closing a re-trigger loop this
+# would otherwise cause on a door that stays open with nothing coming.
+# NOT YET TESTED on hardware. See design doc Transitions and "Future
+# considerations: sensor mount orientation," 2026-08-18.
+#
 # Needs these libraries in CIRCUITPY/lib:
 #   adafruit_vl53l1x.mpy
 #   neopixel.mpy
@@ -91,6 +113,27 @@ TOLERANCE_MM = 200  # +/- around home = "correct" zone
 # car. Starting guess, unmeasured - see design doc Transitions and
 # Distance parameters, 2026-08-15.
 APPROACH_DELTA_MM = 300
+
+# New 2026-08-18, promoted from a 2026-07-30 brainstorm ("Future
+# considerations: sensor mount orientation") after real driving feedback:
+# green was coming on late, then crossing into yellow almost immediately -
+# consistent with EMPTY_IDLE silently re-learning background_mm to match
+# the garage door the instant it opens, so the door-opening event itself
+# never produces any reaction, only the car does, once it's already deep
+# into the approach. In a door-facing mount, the door opening usually
+# produces a real, early, farther-direction jump in the reading (the beam
+# now reaches past the door to the driveway/street) before the car is
+# anywhere close - a usable early cue this device wasn't using at all.
+# DOOR_OPEN_DELTA_MM is how much farther than background counts as "the
+# door just opened" rather than ordinary noise. Starting at the same value
+# as APPROACH_DELTA_MM, but kept as its own constant since there's no
+# reason the right threshold in each direction has to match - long-range
+# readings are noisier than short-range ones, and a car already idling
+# close behind a still-closed door may only produce a jump of roughly the
+# door's own thickness when it opens, per the original brainstorm's own
+# caveat. Starting guess, unmeasured. See design doc Transitions and
+# "Future considerations: sensor mount orientation," 2026-08-18.
+DOOR_OPEN_DELTA_MM = 300
 SETTLE_DEBOUNCE_S = 1.5  # must hold inside tolerance this long to call it CORRECT
 DEPART_DEBOUNCE_S = 1.0  # must hold outside approach zone this long to call it EMPTY
 PARKED_EXIT_DEBOUNCE_S = 2.0  # must hold out of tolerance this long before leaving PARKED_IDLE
@@ -410,6 +453,32 @@ def is_present(d_mm, background_mm):
     return (background_mm - d_mm) >= APPROACH_DELTA_MM
 
 
+def door_opened(d_mm, background_mm):
+    """True if d_mm represents something meaningfully FARTHER than the
+    learned empty-bay background - the far-direction counterpart to
+    is_present() above. New 2026-08-18: in a door-facing mount, a garage
+    door opening produces exactly this kind of jump (the beam now
+    reaches past the door), often well before a car is anywhere close -
+    an earlier, real cue this device wasn't reacting to at all before
+    today. A background of None means nothing to compare against yet -
+    never counts, same principle as is_present(). Losing the target
+    entirely (d_mm is None where background was a real reading) counts
+    as a farther-direction change too: going from "sees the door" to
+    "sees nothing in range" is the same kind of event as a large numeric
+    jump, just one read_distance_mm() can't express as a number.
+
+    Deliberately does not fire on wall-facing mounts with nothing to see
+    past - there's no farther-direction event to catch there, so this
+    predicate simply never returns True and the mount adapts on its own,
+    same as the original brainstorm intended. See design doc
+    Transitions, 2026-08-18."""
+    if background_mm is None:
+        return False
+    if d_mm is None:
+        return True
+    return (d_mm - background_mm) >= DOOR_OPEN_DELTA_MM
+
+
 def classify_from_reading(d_mm, home_mm):
     """Given an already-taken reading and the calibrated home distance,
     decide which close-in state it implies, or None if nothing
@@ -516,6 +585,28 @@ def run():
                 # doc Transitions, 2026-08-15.
                 state = classify_from_reading(d, home_mm) or STATE_APPROACHING
                 debug("-> {} (background was {})".format(state, background_mm))
+            elif door_opened(d, background_mm):
+                # Meaningfully farther than the settled background - likely
+                # a garage door opening (door-facing mount) rather than car
+                # movement. New 2026-08-18. Deliberately does NOT update
+                # background_mm here: keeping the old, pre-door-open value
+                # as the reference lets the state machine recognize the
+                # actual car later, once it's closer than THAT stable
+                # value, exactly like an ordinary approach - the door
+                # opening doesn't change what "correct" or "close" mean,
+                # it's just an earlier moment to start paying attention.
+                # If nothing follows, APPROACHING's own is_present() check
+                # (still comparing against the unchanged old background)
+                # will see this reading as "not present" and back out via
+                # the normal DEPART_DEBOUNCE_S path - a brief, harmless
+                # green flash, not a stuck state. See design doc
+                # Transitions, 2026-08-18.
+                state = STATE_APPROACHING
+                debug(
+                    "-> APPROACHING (door opened: background was {}, now {})".format(
+                        background_mm, d
+                    )
+                )
             else:
                 # Confirmed still empty - this reading IS the current
                 # background. Updates every idle poll (not just once) so a
@@ -584,11 +675,17 @@ def run():
                     # this check had no debounce at all, unlike almost
                     # every other transition in the state machine. Same
                     # DEPART_DEBOUNCE_S confirmation those all use. See
-                    # design doc Transitions, 2026-08-15.
+                    # design doc Transitions, 2026-08-15. Confirmed-gone
+                    # case below also re-seeds background_mm, 2026-08-18,
+                    # so EMPTY_IDLE doesn't wait an extra poll to learn
+                    # what's already known, and a door that stays open
+                    # doesn't keep re-triggering door_opened() against a
+                    # now-stale background.
                     if depart_start is None:
                         depart_start = time.monotonic()
                     elif time.monotonic() - depart_start >= DEPART_DEBOUNCE_S:
                         state = STATE_EMPTY_IDLE
+                        background_mm = d
                         show_color(COLOR_OFF)
                         debug("-> EMPTY_IDLE (backed out before arriving)")
                         break
@@ -647,11 +744,14 @@ def run():
                 debug("GETTING_CLOSE d={}".format(d))
                 if not is_present(d, background_mm):
                     # Same debounce-before-going-dark fix as APPROACHING's,
-                    # 2026-08-15 - see design doc Transitions.
+                    # 2026-08-15 - see design doc Transitions. Also re-seeds
+                    # background_mm on confirmed departure, 2026-08-18 -
+                    # same rationale as APPROACHING's.
                     if depart_start is None:
                         depart_start = time.monotonic()
                     elif time.monotonic() - depart_start >= DEPART_DEBOUNCE_S:
                         state = STATE_EMPTY_IDLE
+                        background_mm = d
                         show_color(COLOR_OFF)
                         debug("-> EMPTY_IDLE (backed out before arriving)")
                         break
@@ -721,6 +821,7 @@ def run():
                     elif time.monotonic() - leave_start >= DEPART_DEBOUNCE_S:
                         if not is_present(d, background_mm):
                             next_state = STATE_EMPTY_IDLE
+                            background_mm = d
                             debug("-> EMPTY_IDLE (left during acknowledgment)")
                         elif d is not None and d < home_mm - TOLERANCE_MM:
                             next_state = STATE_TOO_CLOSE
@@ -766,6 +867,7 @@ def run():
                         depart_start = time.monotonic()
                     elif time.monotonic() - depart_start >= DEPART_DEBOUNCE_S:
                         state = STATE_EMPTY_IDLE
+                        background_mm = d
                         show_color(COLOR_OFF)
                         debug("-> EMPTY_IDLE (backed all the way out)")
                         break
@@ -850,6 +952,7 @@ def run():
                     break
                 elif not is_present(d, background_mm):
                     state = STATE_EMPTY_IDLE
+                    background_mm = d
                     debug("-> EMPTY_IDLE (from PARKED_WRONG)")
                     break
                 elif (
@@ -917,6 +1020,7 @@ def run():
                         depart_start = time.monotonic()
                     elif time.monotonic() - depart_start >= DEPART_DEBOUNCE_S:
                         state = STATE_EMPTY_IDLE
+                        background_mm = d
                         debug("-> EMPTY_IDLE")
                         break
                 else:

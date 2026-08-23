@@ -17,7 +17,7 @@ digraph parker_state_machine {
     fontname="Helvetica";
     fontsize=11;
     labelloc="t";
-    label="Parker state machine (as of 2026-08-15, background-relative detection)";
+    label="Parker state machine (as of 2026-08-18, door-open detection)";
     node [fontname="Helvetica", fontsize=11, shape=box, style="rounded,filled", fillcolor="#f5f5f5"];
     edge [fontname="Helvetica", fontsize=9, color="#666666"];
 
@@ -56,6 +56,13 @@ digraph parker_state_machine {
     EMPTY_IDLE -> GETTING_CLOSE [label="present relative to background,\nalready within near zone"];
     EMPTY_IDLE -> TOO_CLOSE     [label="present relative to background,\nalready closer than tolerance"];
     EMPTY_IDLE -> PARKED_IDLE   [label="present relative to background,\nalready in tolerance band"];
+
+    // Door-open detection, 2026-08-18: the farther-direction counterpart
+    // to is_present() above - door_opened(). Background_mm is NOT
+    // updated on this edge, so the old reference point still correctly
+    // recognizes the actual car once it's closer than that. See design
+    // doc Transitions, 2026-08-18.
+    EMPTY_IDLE -> APPROACHING [label="door_opened(): meaningfully\nFARTHER than background\n(door-facing mount)", style=dashed, color="#8855aa", fontcolor="#8855aa"];
 
     APPROACHING   -> EMPTY_IDLE    [label="no longer present relative to\nbackground, confirmed (DEPART_DEBOUNCE_S)"];
     APPROACHING   -> GETTING_CLOSE [label="crosses NEAR_MARGIN_MM"];
