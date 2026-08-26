@@ -65,6 +65,40 @@
 # NOT YET TESTED on hardware. See design doc Transitions and "Future
 # considerations: sensor mount orientation," 2026-08-18.
 #
+# 2026-08-26: log-20260825.txt caught an arrival where the LED never lit
+# at all. After dusk, with headlights on the board, the first reading out
+# of EMPTY_IDLE came in at 1497mm - 11mm inside the far edge of the
+# tolerance band - and classify_from_reading() called that PARKED_IDLE.
+# No APPROACHING, no GETTING_CLOSE, no CORRECT, so nothing ever lit. A
+# fresh detection out of EMPTY_IDLE now always enters the guidance path
+# (GETTING_CLOSE when the first reading is already in the zone), because
+# a car that was absent one poll ago is arriving, not parked. Replaying
+# both of that log's arrivals through the state machine confirms it: the
+# pre-dusk one is unchanged, the post-dusk one now goes yellow -> red.
+#
+# Same day, three supporting changes. TOLERANCE_MM split into a tight
+# asymmetric guidance band (STOP_NEAR_MM / STOP_FAR_MM) and a loose
+# presence band (PARKED_TOLERANCE_MM) - one constant was answering two
+# different questions that want opposite values. Calibration now takes
+# the median of a burst instead of one reading, and logs the raw samples
+# (home was 1308 while the car actually settled at 1196 and 1121 - a
+# ~190mm error that shifted the whole band outward, which is what the
+# silent-park bug tripped over). And EMPTY_IDLE keeps a ring buffer of
+# recent readings, dumped on the way out, so a late detection arrives
+# with its run-up attached instead of as one lone line 24 seconds after
+# the last heartbeat. All defaults unchanged, so the band split is a
+# dial, not a behavior change. NOT YET TESTED on hardware. See design
+# doc Transitions and Distance parameters, 2026-08-26.
+#
+# Also established 2026-08-26, by counting across all five logs: the
+# sensor sees NOTHING when the bay is empty. 15,039 EMPTY_IDLE readings,
+# and background_mm was None at all 30 transitions out of EMPTY_IDLE.
+# door_opened() has therefore never fired, not once, and is_present()
+# reduces to "did the sensor return a number." Both are kept as written -
+# they are correct for a mount that can see something, and either tilting
+# the sensor down to catch the floor or moving to a wide-beam ultrasonic
+# would give them a real background for the first time.
+#
 # Needs these libraries in CIRCUITPY/lib:
 #   adafruit_vl53l1x.mpy
 #   neopixel.mpy
@@ -93,6 +127,38 @@ import neopixel
 # spot's precision by much. Still a starting guess - see design doc
 # Transitions and Distance parameters, 2026-08-15.
 TOLERANCE_MM = 200  # +/- around home = "correct" zone
+
+# Split into two bands, 2026-08-26. One constant was answering two
+# unrelated questions:
+#
+#   "where should the driver stop?" - guidance. Wants to be tight, and
+#   wants to be ASYMMETRIC, because the two ways of being wrong are not
+#   the same thing. Too far in eats the walking space in front of the
+#   car, which is what the home position was chosen to protect. Not far
+#   enough in fouls the garage door - a harder limit, but with some
+#   leeway before it. And because the display goes red live on the first
+#   in-zone sample, the FAR edge of this band is in practice where people
+#   stop: they see red and brake. So STOP_FAR_MM is not slack, it is a
+#   systematic offset applied to every park.
+#
+#   "is the parked car still where we left it?" - presence. Wants to be
+#   loose: it only decides whether anything changed enough to wake up and
+#   pay attention, and a tight value here just makes PARKED_IDLE cry
+#   departure at ordinary noise.
+#
+# Coupled, those fight: tightening the stop zone to something useful for
+# guidance would have made a correctly parked car look like it was
+# leaving, every poll. Split, each can be set for its own job.
+#
+# All three default to TOLERANCE_MM so today's behavior is unchanged -
+# these are the dials, not new settings. Set STOP_FAR_MM once the real
+# door-clearance distance is measured; it wants to be much smaller than
+# STOP_NEAR_MM, likely well under 100. Do NOT guess it from here: too
+# small and the band is unreachable, too large and every park creeps
+# toward the door. See design doc Distance parameters, 2026-08-26.
+STOP_NEAR_MM = TOLERANCE_MM  # how far past home (toward the sensor) still reads "stop here"
+STOP_FAR_MM = TOLERANCE_MM  # how far short of home still reads "stop here"
+PARKED_TOLERANCE_MM = TOLERANCE_MM  # +/- around home that still counts as "still parked"
 
 # Retired 2026-08-15: APPROACH_MARGIN_MM (a fixed "start caring at
 # home + 1500mm" distance). First real drive showed the device lighting
@@ -138,6 +204,22 @@ SETTLE_DEBOUNCE_S = 1.5  # must hold inside tolerance this long to call it CORRE
 DEPART_DEBOUNCE_S = 1.0  # must hold outside approach zone this long to call it EMPTY
 PARKED_EXIT_DEBOUNCE_S = 2.0  # must hold out of tolerance this long before leaving PARKED_IDLE
 CAL_HOLD_S = 2.0  # button hold time to trigger calibration
+
+# Calibration sampling, new 2026-08-26. Home used to be a single reading,
+# which makes the one number the whole device is built around exactly as
+# good as the noisiest sample of the day - and log-20260825.txt shows
+# what that costs: home_mm=1308 while the car actually settled at 1196 on
+# one park and 1121 on the next. A ~190mm error in home shifts the entire
+# tolerance band outward, and it was the far edge of that shifted band
+# that the silent-park bug tripped over. A median of a short burst throws
+# out the odd wild sample for free, and CAL_MIN_VALID means a burst taken
+# in conditions too poor to range (headlights on the sensor, say) fails
+# loudly instead of quietly saving garbage. Raw samples are logged so a
+# bad calibration can be diagnosed after the fact rather than guessed at
+# - the teach event appears nowhere in any log we have.
+CAL_SAMPLES = 20
+CAL_MIN_VALID = 12  # of CAL_SAMPLES; below this the calibration is refused
+CAL_SAMPLE_GAP_S = 0.05
 CORRECT_HOLD_S = 3.5  # how long the green acknowledgment stays lit before going quiet
 
 # How long APPROACHING or TOO_CLOSE can hold a roughly-unchanging reading
@@ -297,6 +379,45 @@ def log_reading(label, d):
         _last_logged_reading = d
         _last_logged_reading_time = now
 
+
+# Ring buffer of recent EMPTY_IDLE readings, dumped whenever the state
+# machine leaves EMPTY_IDLE. New 2026-08-26.
+#
+# log_reading()'s throttling is right for a car sitting still for a day,
+# but it destroys exactly the evidence needed to explain a late detection:
+# in log-20260825.txt the whole post-dusk approach reads as a single line,
+# 24 seconds after the previous heartbeat, with the car already at 1497mm.
+# There is no way to tell from that whether the sensor was returning None
+# the whole way in (ambient IR from headlights collapsing its usable
+# range) or simply wasn't looked at. This keeps every idle reading in RAM
+# and spills the recent ones on the way out, so the moment of detection
+# always arrives with its own run-up attached. Costs one short list and
+# one log line per arrival - nothing like logging every idle poll
+# forever, which is what log_reading() exists to prevent.
+IDLE_TRACE_LEN = 60  # readings kept; at IDLE_POLL_S=1.0 that's ~1 minute
+
+_idle_trace = []
+
+
+def record_idle_reading(d):
+    _idle_trace.append((time.monotonic(), d))
+    if len(_idle_trace) > IDLE_TRACE_LEN:
+        del _idle_trace[0]
+
+
+def dump_idle_trace():
+    """Emit the run-up to whatever just happened, then start fresh."""
+    if not _idle_trace:
+        return
+    now = time.monotonic()
+    parts = []
+    for t, d in _idle_trace:
+        parts.append("{:+.1f}:{}".format(t - now, "None" if d is None else int(d)))
+    debug("idle trace ({} readings, oldest first): {}".format(
+        len(_idle_trace), " ".join(parts)))
+    del _idle_trace[:]
+
+
 # ---------------------------------------------------------------------------
 # Non-volatile storage for the calibrated home distance.
 # Survives power loss, unlike anything held in RAM. Layout:
@@ -375,6 +496,31 @@ def light_sleep(seconds):
 # ---------------------------------------------------------------------------
 # Calibration
 # ---------------------------------------------------------------------------
+def measure_home_mm():
+    """Take a short burst of readings and return their median, or None if
+    too few were valid to trust. Logs the raw samples either way - see
+    CAL_SAMPLES above for why the single-reading version wasn't enough."""
+    samples = []
+    for _ in range(CAL_SAMPLES):
+        samples.append(read_distance_mm())
+        time.sleep(CAL_SAMPLE_GAP_S)
+    # List comprehensions, not generator expressions - CircuitPython is
+    # fine with both, but list comps are the safer bet across builds and
+    # this runs at most once per calibration.
+    debug("calibration samples: {}".format(
+        " ".join(["None" if s is None else "{:.0f}".format(s) for s in samples])))
+    valid = sorted([s for s in samples if s is not None])
+    if len(valid) < CAL_MIN_VALID:
+        debug("calibration: only {}/{} valid, need {}".format(
+            len(valid), CAL_SAMPLES, CAL_MIN_VALID))
+        return None
+    mid = len(valid) // 2
+    median = valid[mid] if len(valid) % 2 else (valid[mid - 1] + valid[mid]) / 2.0
+    debug("calibration: {}/{} valid, median={:.1f} spread={:.0f}..{:.0f}".format(
+        len(valid), CAL_SAMPLES, median, valid[0], valid[-1]))
+    return median
+
+
 def try_calibrate():
     """Call as soon as the button is observed pressed. Blocks until release.
     Only saves if held past CAL_HOLD_S with a valid target in range."""
@@ -382,8 +528,8 @@ def try_calibrate():
     press_start = time.monotonic()
     while button_pressed():
         if time.monotonic() - press_start >= CAL_HOLD_S:
-            d = read_distance_mm()
-            debug("hold threshold reached, distance={}".format(d))
+            debug("hold threshold reached, sampling {} readings".format(CAL_SAMPLES))
+            d = measure_home_mm()
             calibrated = False
             if d is not None:
                 save_home_distance(d)
@@ -391,7 +537,7 @@ def try_calibrate():
                 blink(COLOR_CAL_OK, 3)
                 calibrated = True
             else:
-                debug("calibration failed: no valid target - not saved")
+                debug("calibration failed: too few valid readings - not saved")
                 blink(COLOR_CAL_FAIL, 3)
             while button_pressed():
                 time.sleep(0.01)
@@ -419,7 +565,24 @@ STATE_LEAVING = "LEAVING"
 
 
 def in_tolerance(d_mm, home_mm):
-    return d_mm is not None and abs(d_mm - home_mm) <= TOLERANCE_MM
+    """Presence: is the parked car still where we left it? Loose on
+    purpose - see PARKED_TOLERANCE_MM. Used by PARKED_IDLE and by boot
+    classification, NOT for deciding what to show a driver."""
+    return d_mm is not None and abs(d_mm - home_mm) <= PARKED_TOLERANCE_MM
+
+
+def in_stop_zone(d_mm, home_mm):
+    """Guidance: is this where the driver should stop? Asymmetric - see
+    STOP_NEAR_MM / STOP_FAR_MM. Used by every state that lights the LED."""
+    if d_mm is None:
+        return False
+    return (home_mm - STOP_NEAR_MM) <= d_mm <= (home_mm + STOP_FAR_MM)
+
+
+def too_close(d_mm, home_mm):
+    """Guidance: has the car gone past the stop zone, toward the sensor?
+    The near-side counterpart to in_stop_zone()."""
+    return d_mm is not None and d_mm < (home_mm - STOP_NEAR_MM)
 
 
 def within_near(d_mm, home_mm):
@@ -445,7 +608,19 @@ def is_present(d_mm, background_mm):
     something new has arrived, and every other active state calls it
     (with the same background_mm, read-only there) to decide whether
     whatever it was tracking is still around. Same rule, same
-    background, both ends of the same decision."""
+    background, both ends of the same decision.
+
+    Worth knowing what this reduces to in the current garage,
+    2026-08-26: background_mm has been None in every log ever taken, so
+    the first branch always wins and "is something present" collapses to
+    "did the sensor return any number at all." No comparison, no
+    discrimination. That is why a person crossing the beam near home
+    reads exactly like an arriving car, and why headlights killing the
+    return killed detection outright - with no reference value there is
+    nothing to fall back on. Not a bug in this function; it is doing the
+    right thing with the only information it has. Fixed by giving the
+    sensor something to see when the bay is empty, not by changing this
+    rule. See design doc Transitions, 2026-08-26."""
     if d_mm is None:
         return False
     if background_mm is None:
@@ -471,7 +646,18 @@ def door_opened(d_mm, background_mm):
     past - there's no farther-direction event to catch there, so this
     predicate simply never returns True and the mount adapts on its own,
     same as the original brainstorm intended. See design doc
-    Transitions, 2026-08-18."""
+    Transitions, 2026-08-18.
+
+    Status check, 2026-08-26: this has never fired. Across all five logs
+    on hand - 15,039 EMPTY_IDLE readings, 30 transitions out of
+    EMPTY_IDLE - background_mm was None every single time, so this
+    returned False every single time. The current mount sees nothing at
+    all when the bay is empty. Keeping it anyway, deliberately: tilting
+    the sensor down far enough to catch the floor, or swapping to an
+    ultrasonic sensor with a wide beam, would both give a real
+    background for the first time and this would start working as
+    designed. The code is written to be correct either way, which is the
+    point - it costs nothing while there's nothing to see."""
     if background_mm is None:
         return False
     if d_mm is None:
@@ -493,7 +679,7 @@ def classify_from_reading(d_mm, home_mm):
         return None
     if in_tolerance(d_mm, home_mm):
         return STATE_PARKED_IDLE
-    if d_mm < home_mm - TOLERANCE_MM:
+    if too_close(d_mm, home_mm):
         return STATE_TOO_CLOSE
     if within_near(d_mm, home_mm):
         return STATE_GETTING_CLOSE
@@ -574,6 +760,7 @@ def run():
                 continue
             d = read_distance_mm()
             log_reading("EMPTY_IDLE", d)
+            record_idle_reading(d)
             if is_present(d, background_mm):
                 # Something's meaningfully closer than the learned empty-bay
                 # background - classify from the reading itself, same
@@ -583,8 +770,27 @@ def run():
                 # land straight in GETTING_CLOSE/TOO_CLOSE instead of
                 # forcing everything through APPROACHING first. See design
                 # doc Transitions, 2026-08-15.
+                #
+                # ...but NEVER straight into PARKED_IDLE, 2026-08-26. That
+                # is exactly what silently ate the arrival in
+                # log-20260825.txt: the first reading after dusk came in at
+                # 1497mm - 11mm inside the far edge of the tolerance band -
+                # so classify_from_reading() called it PARKED_IDLE and the
+                # LED never lit at all. The car was provably absent one
+                # poll earlier, so a fresh detection out of EMPTY_IDLE is
+                # an ARRIVAL by definition, never a completed park, however
+                # close the first reading happens to land. GETTING_CLOSE is
+                # the right landing state for it: its live display already
+                # shows red on the first in-tolerance sample, and its own
+                # transitions cover every way the arrival can go next
+                # (settle -> CORRECT, creep in -> TOO_CLOSE, back off ->
+                # APPROACHING, stop short -> PARKED_WRONG). See design doc
+                # Transitions, 2026-08-26.
                 state = classify_from_reading(d, home_mm) or STATE_APPROACHING
+                if state == STATE_PARKED_IDLE:
+                    state = STATE_GETTING_CLOSE
                 debug("-> {} (background was {})".format(state, background_mm))
+                dump_idle_trace()
             elif door_opened(d, background_mm):
                 # Meaningfully farther than the settled background - likely
                 # a garage door opening (door-facing mount) rather than car
@@ -607,6 +813,7 @@ def run():
                         background_mm, d
                     )
                 )
+                dump_idle_trace()
             else:
                 # Confirmed still empty - this reading IS the current
                 # background. Updates every idle poll (not just once) so a
@@ -692,14 +899,14 @@ def run():
                     settle_start = None
                 else:
                     depart_start = None  # back within range - false alarm
-                    if in_tolerance(d, home_mm):
+                    if in_stop_zone(d, home_mm):
                         if settle_start is None:
                             settle_start = time.monotonic()
                         elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
                             state = STATE_CORRECT
                             debug("-> CORRECT")
                             break
-                    elif d < home_mm - TOLERANCE_MM:
+                    elif too_close(d, home_mm):
                         state = STATE_TOO_CLOSE
                         debug("-> TOO_CLOSE")
                         break
@@ -724,7 +931,7 @@ def run():
                     show_color(COLOR_OFF)
                     debug("-> PARKED_WRONG (stalled short of home, dark)")
                     break
-                show_color(COLOR_CORRECT if in_tolerance(d, home_mm) else COLOR_APPROACH)
+                show_color(COLOR_CORRECT if in_stop_zone(d, home_mm) else COLOR_APPROACH)
                 time.sleep(ACTIVE_POLL_S)
 
         elif state == STATE_GETTING_CLOSE:
@@ -758,14 +965,14 @@ def run():
                     settle_start = None
                 else:
                     depart_start = None
-                    if in_tolerance(d, home_mm):
+                    if in_stop_zone(d, home_mm):
                         if settle_start is None:
                             settle_start = time.monotonic()
                         elif time.monotonic() - settle_start >= SETTLE_DEBOUNCE_S:
                             state = STATE_CORRECT
                             debug("-> CORRECT")
                             break
-                    elif d < home_mm - TOLERANCE_MM:
+                    elif too_close(d, home_mm):
                         state = STATE_TOO_CLOSE
                         debug("-> TOO_CLOSE")
                         break
@@ -790,7 +997,7 @@ def run():
                     show_color(COLOR_OFF)
                     debug("-> PARKED_WRONG (stalled getting close, dark)")
                     break
-                show_color(COLOR_CORRECT if in_tolerance(d, home_mm) else COLOR_GETTING_CLOSE)
+                show_color(COLOR_CORRECT if in_stop_zone(d, home_mm) else COLOR_GETTING_CLOSE)
                 time.sleep(ACTIVE_POLL_S)
 
         elif state == STATE_CORRECT:
@@ -813,7 +1020,7 @@ def run():
                     break
                 d = read_distance_mm()
                 debug("CORRECT d={}".format(d))
-                if in_tolerance(d, home_mm):
+                if in_stop_zone(d, home_mm):
                     leave_start = None  # still settled, keep the hold going
                 else:
                     if leave_start is None:
@@ -823,7 +1030,7 @@ def run():
                             next_state = STATE_EMPTY_IDLE
                             background_mm = d
                             debug("-> EMPTY_IDLE (left during acknowledgment)")
-                        elif d is not None and d < home_mm - TOLERANCE_MM:
+                        elif too_close(d, home_mm):
                             next_state = STATE_TOO_CLOSE
                             debug("-> TOO_CLOSE (overshot during acknowledgment)")
                         else:
@@ -874,7 +1081,7 @@ def run():
                     settle_start = None
                 else:
                     depart_start = None
-                    if in_tolerance(d, home_mm):
+                    if in_stop_zone(d, home_mm):
                         # Same settle debounce APPROACHING already uses before
                         # declaring CORRECT - a single good sample amid noisy
                         # readings near the boundary shouldn't be enough to
@@ -904,7 +1111,7 @@ def run():
                     debug("-> PARKED_WRONG (stalled too close, dark)")
                     break
                 poll_until = time.monotonic() + ACTIVE_POLL_S
-                if in_tolerance(d, home_mm):
+                if in_stop_zone(d, home_mm):
                     show_color(COLOR_CORRECT)
                     blink_on = True  # next blink (if any) starts "on"
                     while time.monotonic() < poll_until:
@@ -937,7 +1144,7 @@ def run():
                     break
                 d = read_distance_mm()
                 log_reading("PARKED_WRONG", d)
-                if in_tolerance(d, home_mm):
+                if in_stop_zone(d, home_mm):
                     # Same settle debounce every other path into CORRECT
                     # uses - one good sample isn't enough on its own.
                     if settle_start is None:
@@ -946,7 +1153,7 @@ def run():
                         state = STATE_CORRECT
                         debug("-> CORRECT (from PARKED_WRONG)")
                         break
-                elif d is not None and d < home_mm - TOLERANCE_MM:
+                elif too_close(d, home_mm):
                     state = STATE_TOO_CLOSE
                     debug("-> TOO_CLOSE (from PARKED_WRONG)")
                     break
@@ -988,7 +1195,7 @@ def run():
                     break
                 d = read_distance_mm()
                 log_reading("LEAVING", d)
-                if in_tolerance(d, home_mm):
+                if in_stop_zone(d, home_mm):
                     # Settled back into place - a real departure never got
                     # going, or the car shifted and re-settled. Same
                     # settle debounce as everywhere else that declares
@@ -1001,7 +1208,7 @@ def run():
                         debug("-> CORRECT (back in position)")
                         break
                     depart_start = None
-                elif d is not None and d < home_mm - TOLERANCE_MM:
+                elif too_close(d, home_mm):
                     # Someone nudged an already-parked car closer instead
                     # of driving it out - the same overshoot TOO_CLOSE
                     # already handles when arriving via APPROACHING, just
