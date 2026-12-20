@@ -25,12 +25,15 @@ A future version replaces the single status LED with a row of LEDs that converge
 
 No breadboard, no soldering, no external LEDs or button yet — everything in phase 1 runs off what's already on the dev board.
 
+To build another one, see [`hardware/BOM.md`](hardware/BOM.md) for the parts list with links and prices, and [`hardware/enclosure/`](hardware/enclosure/) for a printable two-part case.
+
 ## Repo contents
 
 - `garage-parking-indicator-design.md` — the design doc. State machine, parameters, power strategy, bring-up notes, troubleshooting log.
 - `code.py` — the state machine, written for CircuitPython. Bench-validated; real-garage testing in progress.
 - `boot.py` — enables on-board logging to `log.txt` for runs with no computer attached. See design doc "On-board logging" for how it works and how to get the log back out.
 - `bench_test.py` — minimal hardware smoke test. Confirms the sensor answers over the STEMMA QT bus and prints distance readings, with no state machine logic. Run this before `code.py` on any new board to isolate hardware problems from logic problems.
+- `hardware/` — bill of materials and the printable enclosure (parametric CadQuery source, STEP, and STL).
 - `.gitignore` — excludes firmware binaries, compiled libraries, `settings.toml`, and the usual OS/editor cruft.
 
 ## Getting started
