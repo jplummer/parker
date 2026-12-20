@@ -21,8 +21,16 @@ import types
 HOME_MM = 1308.0  # what the log's device was calibrated to
 
 
-class StopSim(Exception):
-    """Raised when a trace runs out - ends the replay."""
+class StopSim(BaseException):
+    """Raised when a trace runs out - ends the replay. A BaseException,
+    not an Exception, so code.py's catch-all error handler in main()
+    lets it through instead of treating it as a crash."""
+
+
+# Readings that stand for a sensor fault rather than a distance, for
+# traces that test the 2026-12-19 recovery path.
+HANG = "hang"  # data_ready never comes true for this reading
+I2C_ERROR = "i2c_error"  # the I2C read raises OSError
 
 
 class FakeClock:
@@ -38,6 +46,7 @@ class FakeClock:
 
 CLOCK = FakeClock()
 COLOR_LOG = []
+SENSOR_INITS = []  # fake-clock times the sensor was (re)initialized
 
 
 def install_stubs(readings, read_cost_s=0.05):
@@ -47,22 +56,39 @@ def install_stubs(readings, read_cost_s=0.05):
     sys.modules["time"] = t
 
     it = iter(readings)
+    pending = []  # the reading data_ready has already peeked at
+
+    def peek():
+        if not pending:
+            try:
+                pending.append(next(it))
+            except StopIteration:
+                raise StopSim()
+        return pending[0]
 
     class VL53L1X:
         def __init__(self, i2c):
             self.distance_mode = 2
             self.timing_budget = 100
+            SENSOR_INITS.append(round(CLOCK.t, 2))
+            if pending and pending[0] == HANG:
+                pending.pop(0)  # re-initializing is what clears a hang
 
         @property
         def data_ready(self):
+            d = peek()
+            if d == HANG:
+                CLOCK.t += 0.001  # the I2C round trip
+                return False  # never ready; code.py has to give up
+            if d == I2C_ERROR:
+                pending.pop(0)
+                raise OSError(116)  # ETIMEDOUT, what a stuck bus gives
             return True
 
         @property
         def distance(self):
-            try:
-                d = next(it)
-            except StopIteration:
-                raise StopSim()
+            peek()
+            d = pending.pop(0)
             CLOCK.t += read_cost_s
             return None if d is None else d / 10.0  # library reports cm
 
@@ -115,7 +141,28 @@ def install_stubs(readings, read_cost_s=0.05):
     mc = types.ModuleType("microcontroller")
     mc.nvm = bytearray(64)
     mc.cpu = types.SimpleNamespace(reset_reason="ResetReason.POWER_ON")
+
+    class Watchdog:
+        timeout = None
+        mode = None
+
+        def feed(self):
+            pass
+
+        def deinit(self):
+            pass
+
+    mc.watchdog = Watchdog()
+
+    def reset():
+        raise StopSim()  # a reset ends the replay
+
+    mc.reset = reset
     sys.modules["microcontroller"] = mc
+
+    wd = types.ModuleType("watchdog")
+    wd.WatchDogMode = types.SimpleNamespace(RESET="RESET", RAISE="RAISE")
+    sys.modules["watchdog"] = wd
 
     class TimeAlarm:
         def __init__(self, monotonic_time=0):
@@ -148,22 +195,27 @@ def replay(path, readings, home_mm=HOME_MM):
     import struct
 
     for name in ("time", "adafruit_vl53l1x", "board", "neopixel", "digitalio",
-                 "microcontroller", "alarm"):
+                 "microcontroller", "alarm", "watchdog"):
         sys.modules.pop(name, None)
     mc = install_stubs(readings)
     mc.nvm[0] = 0xA5
     mc.nvm[1:5] = struct.pack("<f", home_mm)
     CLOCK.t = 0.0
+    del SENSOR_INITS[:]
 
-    source = open(path).read().replace("\nrun()\n", "\n")
+    source = open(path).read()
+    source = source.replace("\nrun()\n", "\n").replace("\nmain()\n", "\n")
     ns = {"__name__": "code"}
     exec(compile(source, path, "exec"), ns)
     ns["LOG_TO_FILE"] = False  # don't write log.txt on a dev machine
 
     log = []
     ns["debug"] = log.append
+    # Versions from 2026-12-19 on set up the sensor and error handling
+    # in main(); older ones did it at import and start at run().
+    entry = ns["main"] if "main" in ns else ns["run"]
     try:
-        ns["run"]()
+        entry()
     except StopSim:
         pass
     return log
@@ -173,7 +225,8 @@ def report(path, label, readings, home_mm=HOME_MM):
     log = replay(path, list(readings), home_mm)
     print("  {}".format(label))
     for line in log:
-        if "->" in line or line.startswith("idle trace"):
+        if ("->" in line or line.startswith("idle trace")
+                or line.startswith("sensor") or line.startswith("FATAL")):
             print("      {}".format(line))
     shown, seq = None, []
     for _, c in COLOR_LOG:
@@ -208,6 +261,15 @@ TRACES = [
     # Arrival that keeps going well past home.
     ("arrival that overshoots",
      [None] * 4 + [2400, 1900, 1500, 1250, 1000, 800] + [700] * 40),
+    # 2026-12-19: the sensor stops answering mid-arrival, the shape every
+    # unexplained restart in the logs has. Before that date this hung
+    # forever inside read_distance_mm() - the replay never returns. Now
+    # it should log the fault, re-initialize, and carry on to CORRECT.
+    ("sensor stops answering mid-arrival",
+     [None] * 4 + [2400, 1900, 1500, HANG, 1250, 1240] + [1230] * 40),
+    # Same, but the I2C read itself fails instead of going quiet.
+    ("I2C error mid-arrival",
+     [None] * 4 + [2400, 1900, I2C_ERROR, 1500, 1250, 1240] + [1230] * 40),
 ]
 
 
