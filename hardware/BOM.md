@@ -20,18 +20,20 @@ Electronics total: about $37, plus shipping from two vendors.
 
 | Qty | Part | Used for |
 |---|---|---|
-| 2 | M2.5 × 6 mm pan head screw (self-tapping, or a machine screw that cuts its own thread) | Sensor board to the base standoffs |
-| 2 | M2.5 × 10 mm flat head screw | Cover to base, driven from the front |
-| 2 | #6 × 1 in flat head wood screw, plus drywall anchors if needed | Base to the garage wall |
+| 2 | #6 × 1 in flat head wood screw, plus drywall anchors if needed | Back plate to the garage wall |
+| 2 | 8 × 2 mm neodymium disc magnet (optional) | Mounting on steel instead of screws; glue into the back's pockets |
+
+The boards and the case snap together, so no other screws are needed.
 
 ## Printed parts
 
 | Qty | Part | File | Material |
 |---|---|---|---|
-| 1 | Base | [`enclosure/parker-base.stl`](enclosure/parker-base.stl) | Any PETG or PLA |
-| 1 | Cover | [`enclosure/parker-cover.stl`](enclosure/parker-cover.stl) | White or natural PETG, so the NeoPixel glows through the thin panel |
+| 1 | Front | [`enclosure/parker-front.stl`](enclosure/parker-front.stl) | White or natural PETG, so the NeoPixel glows through and the button flexure springs back |
+| 1 | Back | [`enclosure/parker-back.stl`](enclosure/parker-back.stl) | Any PETG or PLA |
+| 1 | Eyebrow (optional) | [`enclosure/parker-eyebrow.stl`](enclosure/parker-eyebrow.stl) | Any |
 
-Under 15 g of filament for both. See [`enclosure/README.md`](enclosure/README.md) for print settings and assembly.
+Under 15 g of filament for all three. See [`enclosure/README.md`](enclosure/README.md) for print settings and assembly.
 
 ## Bring-up checklist for a new unit
 
