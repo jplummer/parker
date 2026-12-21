@@ -1,55 +1,61 @@
-# Parker enclosure v2
+# Parker enclosure v3
 
-A closed two-part case for the QT Py S3 and VL53L1X, replacing the Onshape backing plate (Temporary garage ToF enclosure v1.3). It keeps the parts of v1.3 that worked: the sensor's diagonal M2.5 hole pattern and a slide-in cradle for the QT Py. It adds a cover built on the "Future considerations: enclosure and cover window" section of the [design doc](../../garage-parking-indicator-design.md).
+A snap-together case for the QT Py S3 and VL53L1X. Both boards snap face-down into the front, and the back snaps into the front. You don't need any screws except the two that hold the back to the wall, and magnets can replace those.
 
-![Exploded view and inside of the cover](enclosure-preview.png)
+v3 replaces the v2 base-and-cover design. It keeps the sensor's hole pattern from the Onshape v1.3 plate (Temporary garage ToF enclosure v1.3), and the cover-window guidance from the [design doc](../../garage-parking-indicator-design.md).
+
+![Front, inside of the front, and both sides of the back](enclosure-preview.png)
 
 ![Sections through the assembly](enclosure-section.png)
 
-Outside size: 62.3 × 29.0 × 13.8 mm, plus a 7 mm eyebrow.
+Outside size: 61.9 × 27.8 × 12.4 mm, plus the optional eyebrow.
 
 ## Files
 
 - `parker_enclosure.py` – parametric CadQuery model. Every dimension is a named constant at the top. Run `pip install cadquery` and then `python parker_enclosure.py` to rebuild the STEP and STL files.
-- `parker-base.step`, `parker-cover.step` – for Onshape or Fusion, if you'd rather edit there.
-- `parker-base.stl`, `parker-cover.stl` – ready to slice.
+- `parker-front.step` / `.stl` – the visible shell.
+- `parker-back.step` / `.stl` – the wall plate.
+- `parker-eyebrow.step` / `.stl` – optional sun shade.
 
-## What the cover does
+## What it does
 
-- A bare aperture over the sensor, with no window. A close throat flares outward at 40°, which clears the 27° receiver field of view. This is the design doc's leading idea: no crosstalk from a cover glass and no air-gap tolerances to hit.
-- An eyebrow on the top edge, leaning out along the same 40° flare so it stays out of the beam. It shades the receiver from ceiling light. It does nothing about sun coming straight in through an open door.
-- A 0.6 mm diffuser panel over the QT Py, so the NeoPixel reads as a glowing patch. Print the cover in white or natural PETG. A dark filament will hide the light.
-- Two recessed pin holes over the QT Py's buttons, one for BOOT (calibrate) and one for RESET. The first unit picked up false calibrations from fingers brushing the button while plugging in USB. A pin hole with a counterbore stops that, and a paperclip still works.
-- A notch for the USB-C plug, open at the bottom edge, so the cover drops on over a plugged-in cable.
+- **Boards snap into the front.** The sensor drops onto two pegs through its mounting holes, and two hooks on its long edges click over the back of the board. The QT Py sits on two ledges against an end stop, with its USB-C jack at the slot, and two hooks hold it. To remove a board, ease a hook back with a fingernail.
+- **Calibrate button.** A flexure tongue in the front sits over BOOT, with a plunger underneath. Press the dimple and the plunger presses the button, then the tongue springs back.
+- **Reset pinhole.** A 1.6 mm hole over RESET, with a guide tube so a paperclip lands on the button.
+- **Back snaps in.** Four hooks on the back catch grooves inside the front's long walls. There's a pry notch at the sensor end for a flat screwdriver.
+- **Mounting.** Screw the back to the wall with two #6 flat head screws, then snap the front on. You can pull the front off later without touching the wall. For steel surfaces, glue two 8 × 2 mm disc magnets into the pockets on the wall side.
+- **Sensor aperture.** A bare opening with no window. A close throat flares outward at 40°, which clears the 27° receiver field of view.
+- **Eyebrow.** Optional. It pegs into two holes above the aperture and leans out along the same 40° flare. Glue it if the pegs are loose.
+- **NeoPixel.** The front is thinned to 0.6 mm over the QT Py, so the LED glows through.
 
-## Mounting
-
-Mount it with the USB-C end pointing down. That puts the sensor and the eyebrow on top and lets the cable hang straight. Two #6 flat head screws go through the base: one under the sensor board and one in the gap between the boards. Drive both before fitting the boards. The back is flat, so foam tape works too.
+Mount it with the USB-C end pointing down, so the eyebrow sits on top.
 
 ## Print settings
 
-- Base: flat side down, no supports.
-- Cover: open side down, as modeled. The eyebrow and aperture walls lean 40° from vertical, which prints without supports. The top bridges 24 mm, so turn bridging on or add light supports inside if your printer droops.
-- 0.2 mm layers, 3 walls, 20% infill. The 0.6 mm diffuser panel comes out as three layers at 0.2 mm.
+- Front: face down, no supports. Use white or natural PETG, so the NeoPixel shows through and the flexure springs back. PLA flexures tend to crack.
+- Back: wall side down, no supports.
+- Eyebrow: on its side, or flat with its pegs up.
+- 0.2 mm layers, 3 walls, 20% infill. Print the first layer at 0.2 mm, because the flexure tongue is five layers thick.
 
 ## Assembly
 
-1. Screw the base to the wall.
-2. Plug the STEMMA QT cable into the sensor's connector nearest the gap.
-3. Screw the sensor to the standoffs, lens facing out, with two M2.5 × 6 screws.
-4. Plug the other end of the cable into the QT Py, then slide the QT Py into the cradle from the open end, USB-C toward the notch, until it hits the stops.
-5. Plug in USB-C, drop the cover on, and drive the two M2.5 × 10 flat head screws through the cover into the base bosses. The cover comes off without taking the base off the wall.
+1. Plug the STEMMA QT cable into the sensor's connector at the end nearest the gap.
+2. Press the sensor face-down onto the pegs until both hooks click.
+3. Plug the cable into the QT Py, then press the QT Py face-down onto its ledges, USB-C into the slot, until its hooks click.
+4. Screw the back to the wall, or glue magnets into it.
+5. Plug the USB-C cable through the slot and snap the front onto the back.
 
 ## Check with calipers before the first print
 
-The datasheets don't give these, and I couldn't reach Adafruit's board CAD from here. Each one is a constant in `parker_enclosure.py`.
+The datasheets don't give these. Each one is a constant in `parker_enclosure.py`. The boards sit face-down, so measure positions as seen from the front, which is the board's top view flipped left to right.
 
-- `CHIP_DX`, `CHIP_DY`: where the VL53L1X chip sits relative to the center of its breakout. The model assumes centered. The 10 × 8 mm throat absorbs about 2 mm of error either way.
-- `BTN_FROM_USB_EDGE`, `BTN_OFFSET_Y`: where the QT Py's two buttons sit, and which side is BOOT. Mark the cover once you know.
-- `QTPY_PCB_T` and `QTPY_UNDER_CLEAR`: QT Py board thickness, and the space under it for the STEMMA QT plug. The model allows 3.2 mm.
-- The sensor hole pattern (20.4 × 12.8 mm on a diagonal) comes from your v1.3 plate, so it should already fit.
+- `BTN_FROM_USB_EDGE`, `BTN_OFFSET_Y`, `BOOT_SIDE`: where the QT Py's buttons are, and which one is BOOT. This matters more than before, because the plunger has to land on the button.
+- `BTN_H`: how far the buttons stand off the board.
+- `QTPY_FRONT_CLEAR`, `QTPY_PCB_T`, `QTPY_BACK_CLEAR`: USB-C jack height, board thickness, and room for the STEMMA QT plug on the underside.
+- `CHIP_DX`, `CHIP_DY`: where the VL53L1X chip sits on its breakout. The model assumes centered. The throat absorbs about 2 mm of error.
+
+The snap fits use 0.2 mm clearance and 0.6–0.7 mm hook lips. Snaps that are too tight or too loose are the most likely thing to change after a first print. Adjust `FIT`, `HOOK_LIP`, and `SNAP_LIP`.
 
 ## Open questions
 
-- The garage-mount orientation for Matt's car (facing the car head-on vs. facing the door) changes nothing here, but it does change which way the eyebrow should point. Rotate the case if the light comes from somewhere other than overhead.
-- No dust screen yet. Months of garage dust and cobwebs on a bare lens is the tradeoff the design doc names for going windowless.
+- No dust screen yet. A bare lens collecting months of garage dust is the tradeoff the design doc names for going windowless.
