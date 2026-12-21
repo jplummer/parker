@@ -21,7 +21,7 @@ Electronics total: about $37, plus shipping from two vendors.
 | Qty | Part | Used for |
 |---|---|---|
 | 2 | #6 × 1 in flat head wood screw, plus drywall anchors if needed | Back plate to the garage wall |
-| 2 | 8 × 2 mm neodymium disc magnet (optional) | Mounting on steel instead of screws; glue into the back's pockets |
+| 2 | 8 × 2 mm neodymium disc magnet (optional) | Mounting on steel instead of screws; dropped into the back during a print pause and sealed in |
 
 The boards and the case snap together, so no other screws are needed.
 

@@ -9,7 +9,9 @@ Parametric CadQuery model. Three printed parts:
             RESET, a thin diffuser panel over the NeoPixel, and a USB-C slot.
   back    - flat plate that snaps into the front with four cantilever hooks.
             Screw it to the wall first, then snap the front on. Two optional
-            pockets for 8 x 2 mm disc magnets, for mounting on steel.
+            sealed pockets for 8 x 2 mm disc magnets, for mounting on steel:
+            pause the print, drop the magnets in, and the print closes over
+            them.
   eyebrow - optional sun shade that pegs into the front above the aperture.
 
 Run:  python parker_enclosure.py      (writes STEP + STL next to this file)
@@ -80,9 +82,16 @@ HOOK_W, HOOK_T, HOOK_LIP = 4.0, 1.2, 0.6
 # back snaps: cantilever arms on the back, catching a groove in the walls
 SNAP_W, SNAP_T, SNAP_LIP = 5.0, 1.2, 0.7
 
-# magnets: 8 mm x 2 mm discs, glued into pockets on the wall side
+# magnets: 8 mm x 2 mm discs, sealed inside the back. The back prints wall
+# side down: MAG_FLOOR of skin, then the pocket, then a pause to drop the
+# magnets in, then MAG_ROOF printed over them. Keep all three multiples of
+# LAYER_H so the pocket top lands on a layer boundary.
 MAGNETS = True
-MAG_D, MAG_H = 8.3, 2.2
+MAG_D, MAG_H = 8.3, 2.2         # pocket: 0.3 mm over diameter, 0.2 mm headroom
+MAG_FLOOR = 0.6                 # plastic between magnet and the steel
+MAG_ROOF = 0.8                  # sealed over the magnet after the pause
+MAG_WALL = 0.8                  # pad rim around the pocket, inside the back
+LAYER_H = 0.2
 
 # wall screws: #6 flat head
 WALL_SCREW_D, WALL_CSK_D = 3.6, 7.4
@@ -257,14 +266,20 @@ def back():
         b = b.cut(cq.Solid.makeCone(WALL_CSK_D / 2, WALL_SCREW_D / 2, h,
                                     pnt=cq.Vector(x, 0, back_in_z - 0.01)))
     if MAGNETS:
-        pad_h = MAG_H + 1.0 - BACK_T
+        # sealed pockets; a pad on the inside makes room for the roof
+        pad_h = MAG_FLOOR + MAG_H + MAG_ROOF - BACK_T
         for (x, y) in mag_pts:
             if pad_h > 0:
                 b = b.union(cq.Workplane("XY").workplane(offset=back_in_z - pad_h)
-                            .center(x, y).circle(MAG_D / 2 + 1.2).extrude(pad_h))
-            b = b.cut(cq.Workplane("XY").workplane(offset=OUT_H - MAG_H)
-                      .center(x, y).circle(MAG_D / 2).extrude(MAG_H + 1))
+                            .center(x, y).circle(MAG_D / 2 + MAG_WALL).extrude(pad_h))
+            b = b.cut(cq.Workplane("XY").workplane(offset=OUT_H - MAG_FLOOR - MAG_H)
+                      .center(x, y).circle(MAG_D / 2).extrude(MAG_H))
     return b
+
+
+def mag_pause_z():
+    # print height (from the bed) of the last layer before the pause
+    return MAG_FLOOR + MAG_H
 
 
 def eyebrow():
@@ -285,7 +300,9 @@ def eyebrow():
 def notes():
     return (f"outer {OUT_L:.1f} x {OUT_W:.1f} x {OUT_H:.1f} mm; "
             f"sensor face z={sensor_face_z:.1f}, QT Py face z={qtpy_face_z:.1f}, "
-            f"back inside z={back_in_z:.1f}")
+            f"back inside z={back_in_z:.1f}"
+            + (f"; magnet pause after the layer at {mag_pause_z():.1f} mm, "
+               f"before the layer at {mag_pause_z() + LAYER_H:.1f} mm" if MAGNETS else ""))
 
 
 if __name__ == "__main__":
