@@ -1,6 +1,8 @@
-# Parker enclosure v5
+# Parker enclosure v6
 
-A snap-together case for the QT Py S3 and VL53L1X. Both boards drop face-down into the front, and the back snaps into the front and clamps them. You don't need any screws except the two that hold the back to the wall, and magnets can replace those.
+A snap-together case for the QT Py S3 and VL53L1X. Both boards drop face-down into the front, and the back hooks into the front and clamps them. The assembled case hangs on two screws through keyhole slots in the back, or sticks to steel with magnets.
+
+v6 follows the print of v5. The button is round, the back hooks in at the top and latches at the bottom to stop the rattle, the case hangs on keyholes so it goes on the wall already assembled, and the pry notch at the top is gone in favor of a slot hidden in the bottom end.
 
 v5 follows the first print of v4. Snap hooks printed upright broke after one use, so nothing that flexes stands upright any more: the boards are clamped by the back, and the back latches with beams that lie flat in the print. The LED window is an open hole, the eyebrow is gone, and the magnets sit under a ring you can pry them out through.
 
@@ -23,10 +25,11 @@ Outside size: 59.9 × 27.8 × 10.1 mm (v3 was 61.9 × 27.8 × 12.4).
 
 - **Boards drop into the front, and the back clamps them.** The sensor drops onto two pegs through two of its mounting holes. The QT Py sits on two ledges along its long edges, with its USB-C jack in the slot. A guide on each long edge keeps each board centered. Two short stops at the QT Py's far end sit either side of the STEMMA QT jack, so the cable plugs straight in. Ribs on the back come down to 0.1 mm from each board's back face (the QT Py's along its bare long edges), so the boards stay put once the back is on, and lift straight out when it's off. Nothing on the boards has to snap.
 - **Each board at its own depth.** The front is 1.2 mm thick, and each board sits 0.2 mm below its tallest part: the USB-C jack on the QT Py, the STEMMA QT jacks on the sensor.
-- **Calibrate button.** A flexure tongue in the front sits over BOOT, hinged toward the USB end, with a plunger underneath. Press the dimple and the plunger presses the button, then the tongue springs back.
+- **Calibrate button.** A round 4 mm button in the front sits over BOOT, on a 3 mm neck hinged toward the USB end, with a plunger underneath. Press the dimple and the plunger presses the button, then it springs back.
 - **Reset pinhole.** A 1.6 mm hole over RESET, beside BOOT, with a guide tube so a paperclip lands on the button.
-- **Back snaps in, one way only.** Four latch beams hold it. A slot along each long edge of the back frees a 1 mm strip, fixed at both ends, with a bump in its middle that clicks into a groove in the front's wall. The strips lie flat in the print, so they bend along the filament instead of across layers, and the bumps have 45° ramps both ways, so the back pulls off by hand and goes back on as often as you like. The back rests on three corner columns. The fourth column, at the USB end, runs full height and passes through a notch in the back, so the back won't go in turned around. An arrow on the wall side points to the USB end. There's a pry notch at the sensor end for a flat screwdriver.
-- **Mounting.** Screw the back to the wall with two #6 flat head screws, then snap the front on. You can pull the front off later without touching the wall. For steel surfaces, use two 8 × 2 mm disc magnets held in the back. You drop them in during a pause in the print, and a ring printed over each one's edge holds it in, with no glue. The ring covers 1 mm of the magnet's edge and leaves a 6 mm hole in the middle, so you can pry a magnet out of a test print. About 0.6 mm of plastic sits between each magnet and the steel.
+- **Back hooks in at the top and latches at the bottom, one way only.** A 12 mm hook on the back's sensor end (the top, once mounted) fits a groove in the front's end wall. At the USB end, a slot along each long edge of the back frees a 1 mm strip, fixed at both ends, with a bump in its middle that clicks into a groove in the front's wall. The strips lie flat in the print, so they bend along the filament instead of across layers, and the bumps have 45° ramps both ways, so the back comes off and goes back on as often as you like. Each groove sits 0.1 mm closer to the front than its bump, so the bumps' ramps pull the back down onto its columns, and the back has 0.1 mm of clearance to the walls all round. Together these stop the rattle. The back rests on three corner columns. The fourth column, at the USB end, runs full height and passes through a notch in the back, so the back won't go in turned around. An arrow on the wall side points to the USB end.
+- **Pry slot.** A 5 × 1.2 mm slot through the USB end wall, at the seam on the wall side, takes a small flat screwdriver to pop the latches. Mounted, it faces the floor, beside the cable.
+- **Mounting.** Two keyhole slots in the back hang the assembled case on two screws, 11 mm apart, side by side. Each head drops into the round end and the case slides down 5 mm, so the head ends up behind the slot. The pockets take a pan or button head up to 7.4 mm across and 2.4 mm tall (#6 or M3), with a shank under 4 mm. Leave each head about 1.2 mm off the wall, since the slot's floor is 1 mm thick. The pocket bosses rest on the sensor board, so they clamp it as well. For steel surfaces, use two 8 × 2 mm disc magnets held in the back. You drop them in during a pause in the print, and a ring printed over each one's edge holds it in, with no glue. The ring covers 1 mm of the magnet's edge and leaves a 6 mm hole in the middle, so you can pry a magnet out of a test print. About 0.6 mm of plastic sits between each magnet and the steel.
 - **Sensor window.** A bare opening, no cover. A boss reaches down to 0.3 mm above the chip, and the window at its bottom is the chip plus 0.3 mm each side (3.1 × 5.5 mm), so the board doesn't show. It flares out at 40° to the front face, which clears the 27° receiver field of view.
 - **NeoPixel.** A round 3 mm hole sits over the LED. (A 0.6 mm skin of white PETG was too dim; set `DIFFUSER_T` above 0 for a skin again.) A rib around it reaches down toward the board to keep the light from spreading through the front. It stops 0.2 mm short of the capacitors beside the LED, and is cut back where it meets the STEMMA QT jack.
 
@@ -36,15 +39,17 @@ Mount it with the USB-C end pointing down.
 
 - Front: face down, no supports. Use PETG, so the flexure springs back. PLA flexures tend to crack.
 - Back: wall side down, no supports. The bed edges are chamfered. For magnets, add a pause (M601, or your slicer's "pause print" or color change) after the layer at 2.8 mm, so it stops before printing the layer at 3.0 mm. Drop a magnet into each pocket, then resume. The nozzle is steel and will tug at the magnets as it passes, so stack them all the same way up and press them flat; a snug fit holds them, and a dot of glue is a fallback if one lifts. The rebuild prints the pause height, and it moves if you change `MAG_FLOOR`, `MAG_H`, or the layer height. Skip the pause and the pockets stay empty.
-- 0.2 mm layers, 3 walls, 20% infill. Print the first layer at 0.2 mm, because the flexure tongue is five layers thick and the front six.
+- 0.2 mm layers, 3 walls, 20% infill. Print the first layer at 0.2 mm, because the button is five layers thick and the front six.
 
 ## Assembly
 
 1. Plug the STEMMA QT cable into the sensor's jack at the end nearest the gap.
 2. With the front face-down on the table, drop the sensor face-down onto its pegs.
 3. Plug the cable into the QT Py's jack, at the end away from USB-C, then lay the QT Py face-down on its ledges, USB-C into the slot. Fold the spare cable into the gap between the boards, toward the front.
-4. Screw the back to the wall, or stick it to steel with its magnets.
-5. Plug the USB-C cable through the slot and press the front onto the back until the four latches click. The back's ribs now hold both boards.
+4. Put the back on: hook its sensor end into the groove at the sensor end of the front, holding the back slightly toward the USB end, then swing it down and press until both latches click. The back's ribs and bosses now hold both boards.
+5. Drive two screws 11 mm apart, side by side, leaving each head about 1.2 mm off the wall. Plug in the USB-C cable, hang the case on the screws with the USB-C end down, and let it drop 5 mm. On steel, just stick it on.
+
+To open it, take it off the wall, put a small flat screwdriver in the pry slot beside the USB-C jack, and lift the back's USB end.
 
 ## Check before the first print
 
@@ -54,7 +59,7 @@ Board dimensions now come from Adafruit's files, so most of the old caliper list
 - `QTPY_PCB_T`: Adafruit's model shows the QT Py at 1.57 mm. Measure it; a thinner board rattles under the clamp ribs. (Jon measured just under 1.6 mm, which matches.)
 - `GAP` (10 mm between the boards) holds the two plugs and the folded cable. Check that your STEMMA QT cable folds into it. Longer cables need a bigger gap.
 
-The latches are the most likely thing to change after a print. Each beam is 16 mm long and 1 mm wide, with a 0.5 mm bump; it bends about 0.3 mm going in, because the back has 0.2 mm of clearance to the wall. Make `LATCH_BUMP` bigger for a firmer hold, or `LATCH_T` thinner or `LATCH_L` longer for an easier one. If the boards rattle, lower `CLAMP_GAP`.
+The latches and hook are the most likely things to change after a print. Each beam is 16 mm long and 1 mm wide, with a 0.5 mm bump; it bends about 0.4 mm going in, because the back has 0.1 mm of clearance to the wall. If the back still rattles, raise `LATCH_PRELOAD`; if the hook end lifts, lower `HOOK_FIT`. If the back won't swing in, raise `HOOK_RELIEF`. Make `LATCH_BUMP` bigger for a firmer hold, or `LATCH_T` thinner or `LATCH_L` longer for an easier one. If the boards rattle, lower `CLAMP_GAP`.
 
 ## Open questions
 
