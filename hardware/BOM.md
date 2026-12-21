@@ -20,7 +20,7 @@ Electronics total: about $37, plus shipping from two vendors.
 
 | Qty | Part | Used for |
 |---|---|---|
-| 2 | #6 × 1 in pan head wood screw (or M3 pan head), plus drywall anchors if needed | Hanging the case on the garage wall through the keyholes in the back; head up to 7.4 mm across and 2.4 mm tall |
+| 2 | #6 × 1 in pan head wood screw (or M3 pan head), plus drywall anchors if needed | Hanging the case on the garage wall through the keyholes in the back; head up to 7 mm across and 2.5 mm tall |
 | 2 | 8 × 2 mm neodymium disc magnet (optional) | Mounting on steel instead of screws; dropped into the back during a print pause and held by a printed ring |
 
 The boards and the case snap together, so no other screws are needed.

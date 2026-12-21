@@ -1,22 +1,22 @@
 """
-Parker enclosure, v6: snap-together, fitted to Adafruit's board files.
+Parker enclosure, v7: snap-together, fitted to Adafruit's board files.
 
 Parametric CadQuery model. Two printed parts:
   front   - the visible shell. Both boards drop into it face-down, each as
             close to the front as its tallest part allows: the VL53L1X on two
-            locating pegs, the QT Py ESP32-S3 on side ledges, each between
-            two guides; ribs on the back clamp them in place, so nothing on
+            locating pegs, the QT Py ESP32-S3 on side ledges, with the long
+            walls as guides; ribs on the back clamp them in place, so nothing on
             the boards has to snap. A small chamfered window over the sensor chip, a
             round open LED window with a light rib, a flexure push button over
             BOOT (calibrate), a pinhole over RESET, and a USB-C slot.
-  back    - flat plate that snaps into the front with four latch beams. Each
-            beam is a strip along the plate's edge, freed by a slot, with a
-            bump that clicks into a groove in the front's wall. The beams
-            lie flat in the print, so they flex along the filament instead
-            of across layers. The back fits only one way: a key column in one
-            corner of the front passes through a notch in it. Screw it to the
-            wall, or hold two 8 x 2 mm disc magnets in it: drop them in during
-            a print pause, and a ring printed over each edge keeps them in.
+  back    - flat plate with a hook at its sensor (top) end and a latch beam
+            at its USB (bottom) end: a strip along the plate's edge, freed by
+            a slot, with a bump that clicks into a groove in the end wall. The
+            beam lies flat in the print, so it flexes along the filament
+            instead of across layers. The hook makes it fit one way only. The
+            assembled case hangs on two screws through keyholes in the back,
+            or on steel with two 8 x 2 mm disc magnets: drop them in during a
+            print pause, and a ring printed over each edge keeps them in.
 
 Run:  python parker_enclosure.py      (writes STEP + STL next to this file)
 
@@ -69,14 +69,16 @@ USB_MOUTH_BX = (-6.44, 2.5)    # receptacle mouth, 8.94 x 3.21
 USB_MOUTH_H = 3.21             # mouth sits on the board face
 
 # ---------------------------------------------------------------- shell
-WALL = 2.0
+WALL = 2.0                     # the -X (top) end, which holds the hook groove
+SIDE_WALL = 1.6                # long walls: they only guide the boards
 USB_WALL = 1.2                 # thinner end wall, so the plug seats fully
 FRONT_T = 1.2
 BACK_T = 2.5
 FACE_CLEAR = 0.2               # tallest board part to the inside of the front
-CLEAR = 0.4                    # board-to-wall clearance
+CLEAR = 0.4                    # sensor to the -X wall
+SIDE_CLEAR = 0.25              # boards to the long walls, which guide them
 GAP = 10.0                     # between the boards: plugs, cable fold, magnets
-CORNER_R = 3.0
+CORNER_R = 2.5
 FIT = 0.2
 BED_CHAMFER = 0.4              # on edges that sit on the build plate
 
@@ -101,11 +103,10 @@ PLUNGER_GAP = 0.3
 PINHOLE_D, PINHOLE_WALL = 1.6, 0.5
 USB_SLOT_PAD = 0.3             # each side of the receptacle mouth
 
-# boards: no snap hooks (printed upright, they broke after one use). Plain
-# guides beside each board locate it, and ribs on the back clamp it against
-# the front's posts and ledges, CLAMP_GAP short of touching.
-GUIDE_W, GUIDE_T = 4.0, 1.2
-CLAMP_GAP = 0.1
+# boards: no snap hooks (printed upright, they broke after one use). The long
+# walls locate them, and ribs and bosses on the back clamp them against the
+# front's posts and ledges. The back rests on the boards: CLAMP_GAP is 0.
+CLAMP_GAP = 0.0
 
 # the back hooks in at the top (sensor, -X) end and latches at the bottom
 # (USB, +X) end: tilt it, slide the hook into the groove in the -X wall, then
@@ -115,21 +116,24 @@ BACK_FIT = 0.1                 # back to the walls, all round
 # so it prints without overhang, in a matching groove in the -X wall
 HOOK_W, HOOK_DEPTH, HOOK_FLAT, HOOK_FIT = 12.0, 1.0, 0.4, 0.05
 HOOK_RELIEF = 0.4              # lets the hook swing in with the USB end tilted up
-# latches: a beam along each long edge near the USB end, fixed at both ends
-# and freed by a slot behind it, with a bump in the middle that clicks into
-# a groove in the front's wall. 45 degree ramps both ways: it prints without
-# overhangs and pulls apart by hand. Peak strain ~12 * bump * t / L^2 = 2.3%.
+# latch: a beam along the back's USB (+X) edge, fixed at both ends and freed
+# by a slot behind it, with a bump in the middle that clicks into a groove in
+# the USB end wall. 45 degree ramps both ways: it prints without overhangs and
+# pulls apart by hand. Peak strain ~12 * deflection * t / L^2 = 2.4%.
 # The groove sits LATCH_PRELOAD lower than the bump, so the bump's ramp keeps
-# pulling the back down onto its columns: no rattle.
-LATCH_L, LATCH_T, LATCH_SLOT = 16.0, 1.0, 0.8
+# pulling the back down onto the boards: no rattle.
+LATCH_L, LATCH_T, LATCH_SLOT = 14.0, 1.0, 0.8
 LATCH_BUMP, LATCH_BUMP_L, LATCH_FLAT = 0.5, 5.0, 0.4
 LATCH_FIT, LATCH_PRELOAD = 0.05, 0.1
-# pry slot at the bottom (USB) end, beside the USB slot, away from the key
-PRY_W, PRY_H, PRY_Y = 5.0, 1.2, -7.0
+# pry slot at the bottom (USB) end, at the seam, beside the latch groove
+PRY_W, PRY_H, PRY_Y = 5.0, 1.2, -6.0
 
-# corner columns: the back rests on three; the fourth is the orientation key
-# and passes through a notch in the back, so the back fits one way only
-KEY_X, KEY_Y = 2.5, 2.6
+# logo, debossed into the wall side of the back (Jon's JP mark: four bars,
+# from JP_logo.svg, 600 x 600 viewBox), with the top of the mark toward -X
+LOGO_RECTS = [(50, 450, 100, 100), (183, 50, 100, 500), (317, 50, 100, 500), (450, 50, 100, 400)]
+LOGO_SIZE, LOGO_DEPTH = 12.0, 0.4    # mm across the mark's 500-unit extent
+# screw label, debossed beside the keyholes, reading upright when mounted
+LABEL_TEXT, LABEL_FONT, LABEL_SIZE = "#6/M3 pan", "DIN Alternate", 3.0
 
 # magnets: 8 mm x 2 mm discs, held in the back. The back prints wall side
 # down: MAG_FLOOR of skin, then the pocket, then a pause to drop the magnets
@@ -142,20 +146,21 @@ MAG_FLOOR = 0.6                 # plastic between magnet and the steel
 MAG_RING_T = 0.6                # printed over the magnet's edge after the pause (3 layers)
 MAG_RING_ID = 6.0               # open centre; the ring covers 1 mm of the magnet's edge
 MAG_WALL = 0.6                  # pad rim; keeps the pads 0.25 mm clear of both boards in X
+MAG_Y = 4.4                     # each side of the centre line; the pads merge between them
 LAYER_H = 0.2
 
 # keyholes, so the assembled device hangs on two screws. Pan or button head
 # screws up to KH_HEAD_D across and kh_head_h() tall (M3 or #6). The head
 # drops into the round end and slides up the slot; a pocket behind the slot
 # holds it, inside a boss that also clamps the sensor board.
-KH_HEAD_D, KH_SLOT_W, KH_TRAVEL = 7.4, 4.0, 5.0
-KH_FLOOR, KH_ROOF, KH_WALL = 1.0, 0.6, 0.8
+KH_HEAD_D, KH_SLOT_W, KH_TRAVEL = 7.0, 4.0, 5.0
+KH_FLOOR, KH_ROOF, KH_WALL = 1.0, 0.6, 0.6
 
 # ---------------------------------------------------------------- derived
-INNER_W = SENSOR_W + 2 * (CLEAR + 2.6)     # room for guides and latches beside the boards
+INNER_W = SENSOR_W + 2 * SIDE_CLEAR
 INNER_L = CLEAR + SENSOR_L + GAP + QTPY_L + FIT
 OUT_X0, OUT_X1 = -INNER_L / 2 - WALL, INNER_L / 2 + USB_WALL
-OUT_L, OUT_W = OUT_X1 - OUT_X0, INNER_W + 2 * WALL
+OUT_L, OUT_W = OUT_X1 - OUT_X0, INNER_W + 2 * SIDE_WALL
 
 z_in = FRONT_T                                       # inside of the front
 sensor_face_z = z_in + SENSOR_TALLEST + FACE_CLEAR
@@ -191,16 +196,14 @@ reset_x, reset_y = qtpy_xy(*RESET_B)
 led_x, led_y = qtpy_xy(*LED_B)
 btn_top_z = qtpy_face_z - BTN_H
 
-latch_x = 16.0                 # USB end, clear of the corner columns and magnets
-mag_pts = [(gap_cx, 6.0), (gap_cx, -6.0)]
+mag_pts = [(gap_cx, MAG_Y), (gap_cx, -MAG_Y)]
+logo_cx, logo_cy = qtpy_cx - 1.0, 0.0                 # over the QT Py, clear of the latch slot
 # keyholes over the sensor, side by side; the head drops in at kh_x and
 # slides KH_TRAVEL toward -X (up, once mounted)
-kh_x, kh_ys = -11.5, (5.5, -5.5)
+kh_x, kh_ys = -11.5, (4.4, -4.4)
 kh_bottom_z = sensor_back_z + CLAMP_GAP                # boss face, on the sensor board
 hook_x_edge = -INNER_L / 2 + BACK_FIT                  # the back's -X edge
-corners = [(sx * (INNER_L / 2 - KEY_X / 2), sy * (INNER_W / 2 - KEY_Y / 2))
-           for sx in (1, -1) for sy in (1, -1)]
-key_corner = corners[0]                              # +X (USB end), +Y
+latch_x_edge = INNER_L / 2 - BACK_FIT                  # the back's +X edge
 
 
 def window_grow(depth):
@@ -232,20 +235,14 @@ def front():
                 .circle(2.0).extrude(sensor_face_z - z_in + 0.01))
     c = c.union(cq.Workplane("XY").workplane(offset=sensor_face_z).pushPoints(holes)
                 .circle(SENSOR_HOLE_D / 2 - 0.15).extrude(SENSOR_PCB_T + 0.6))
-    # two guides on the long edges
-    for s in (1, -1):
-        y = s * (SENSOR_W / 2 + FIT + GUIDE_T / 2)
-        c = c.union(_board_guide(sensor_cx, y, sensor_back_z))
 
     # QT Py: ledges along both long edges (only castellated pads there),
-    # two stops at the far end either side of the STEMMA QT jack, two guides
+    # two stops at the far end either side of the STEMMA QT jack
     for s in (1, -1):
         ledge = (cq.Workplane("XY").box(QTPY_L - 2.0, 1.2, qtpy_face_z - z_in + 0.01,
                                         centered=(True, True, False))
                  .translate((qtpy_cx, s * (QTPY_W / 2 - 0.4), z_in - 0.01)))
         c = c.union(ledge)
-        y = s * (QTPY_W / 2 + FIT + GUIDE_T / 2)
-        c = c.union(_board_guide(qtpy_cx - 3.0, y, qtpy_back_z))
     jy0 = qtpy_xy(STEMMA_BX[0], 0)[1] - 1.0          # the jack, plus room for the plug
     jy1 = qtpy_xy(STEMMA_BX[1], 0)[1] + 1.0
     for y0, y1 in ((-QTPY_W / 2, jy0), (jy1, QTPY_W / 2)):
@@ -303,26 +300,18 @@ def front():
               .extrude(USB_WALL + 2)
               .edges("|X").chamfer(0.8))
 
-    # grooves for the back's latch bumps, in both long walls, set a little
-    # low so the bumps pull the back down onto its columns
-    for s in (1, -1):
-        c = c.cut(_latch_bump(latch_x, s, s * (INNER_W / 2 - 0.01),
-                              LATCH_BUMP - BACK_FIT + LATCH_FIT + 0.01,
-                              LATCH_BUMP_L + 2 * LATCH_FIT, grow=LATCH_FIT)
-                  .translate((0, 0, -LATCH_PRELOAD)))
+    # groove for the back's latch bump, in the USB end wall, set a little
+    # low so the bump pulls the back down onto the boards
+    c = c.cut(_latch_bump(INNER_L / 2 - 0.01, LATCH_BUMP - BACK_FIT + LATCH_FIT + 0.01,
+                          LATCH_BUMP_L + 2 * LATCH_FIT, grow=LATCH_FIT)
+              .translate((0, 0, -LATCH_PRELOAD)))
     # groove for the back's hook, in the -X wall
     c = c.cut(_hook(HOOK_FIT))
     # pry slot in the USB end wall, at the seam with the back: hidden on the
     # bottom face once mounted. A screwdriver here levers the back's USB end
-    # out and the latches let go; the hook end then lifts free.
+    # out and the latch lets go; the hook end then lifts free.
     c = c.cut(cq.Workplane("XY").box(USB_WALL + 2, PRY_W, PRY_H, centered=(False, True, False))
               .translate((INNER_L / 2 - 1, PRY_Y, OUT_H - PRY_H)))
-    # corner columns: the back rests on three, the key runs full height
-    for (x, y) in corners:
-        top = OUT_H if (x, y) == key_corner else back_in_z
-        c = c.union(cq.Workplane("XY").box(KEY_X, KEY_Y, top - z_in + 0.01,
-                                           centered=(True, True, False))
-                    .translate((x, y, z_in - 0.01)))
     return c
 
 
@@ -349,23 +338,39 @@ def _stadium(x0, x1, y, w, z0, h):
             .slot2D(x1 - x0 + w, w).extrude(h))
 
 
-def _latch_bump(x, s, y_base, depth, length, grow=0.0):
-    """Bump (or groove, with grow) on a long side: 45 degree ramps, flat top.
-    y_base is where it starts; it sticks out by depth toward s * Y."""
+def _latch_bump(x_base, depth, length, grow=0.0):
+    """Bump (or groove, with grow) on the +X end: 45 degree ramps, flat top.
+    x_base is where it starts; it sticks out by depth toward +X."""
     z0 = back_in_z - grow
     z1 = z0 + depth
     z2 = z1 + LATCH_FLAT + 2 * grow
     z3 = z2 + depth
-    pts = [(y_base, z0), (y_base + s * depth, z1), (y_base + s * depth, z2), (y_base, z3)]
-    return (cq.Workplane("YZ").polyline(pts).close()
-            .extrude(length / 2, both=True).translate((x, 0, 0)))
+    pts = [(x_base, z0), (x_base + depth, z1), (x_base + depth, z2), (x_base, z3)]
+    return (cq.Workplane("XZ").polyline(pts).close()
+            .extrude(length / 2, both=True))
 
 
-def _board_guide(x, y, z_board_back):
-    """Post beside a board's edge, up to its back face: locates, doesn't flex."""
-    return (cq.Workplane("XY").box(GUIDE_W, GUIDE_T, z_board_back - z_in + 0.01,
-                                   centered=(True, True, False))
-            .translate((x, y, z_in - 0.01)))
+def _label():
+    """LABEL_TEXT, LOGO_DEPTH deep in the wall face, between the hook end and
+    the keyholes. Baseline along +Y, top toward -X: upright when mounted."""
+    x = (-INNER_L / 2 + BACK_FIT + BED_CHAMFER + kh_x - KH_TRAVEL - KH_HEAD_D / 2 - KH_WALL) / 2
+    plane = cq.Plane(origin=(x, 0, OUT_H - LOGO_DEPTH), xDir=(0, 1, 0), normal=(0, 0, 1))
+    return cq.Workplane(plane).text(LABEL_TEXT, LABEL_SIZE, LOGO_DEPTH + 1, font=LABEL_FONT,
+                                    kind="bold", halign="center", valign="center")
+
+
+def _logo():
+    """Jon's mark as a solid LOGO_DEPTH deep, to cut into the wall face. The
+    viewBox's x runs along +Y and its y (downward) along +X, so the mark reads
+    upright with the case mounted USB end down."""
+    k = LOGO_SIZE / 500.0
+    w = cq.Workplane("XY")
+    for (rx, ry, rw, rh) in LOGO_RECTS:
+        cx = logo_cx + (ry + rh / 2 - 300) * k
+        cy = logo_cy + (rx + rw / 2 - 300) * k
+        w = w.union(cq.Workplane("XY").box(rh * k, rw * k, LOGO_DEPTH + 1, centered=(True, True, False))
+                    .translate((cx, cy, OUT_H - LOGO_DEPTH)))
+    return w
 
 
 def back():
@@ -373,22 +378,15 @@ def back():
     b = (cq.Workplane("XY").workplane(offset=back_in_z).rect(pl, pw).extrude(BACK_T)
          .edges("|Z").fillet(1.0)
          .faces(">Z").edges().chamfer(BED_CHAMFER))
-    # notch that fits the front's key column: the back goes in one way only
-    b = b.cut(cq.Workplane("XY").box(KEY_X + 2 * FIT, KEY_Y + 2 * FIT, 40)
-              .translate((key_corner[0] + FIT, key_corner[1] + FIT, back_in_z)))
-    # arrow on the wall face pointing to the USB end: mount this end down
-    ax0, ay0 = 16.0, -5.0                        # USB end, away from the notch
-    arrow = (cq.Workplane("XY").workplane(offset=OUT_H - 0.4)
-             .polyline([(ax0, ay0 + 2.5), (ax0 + 4.0, ay0), (ax0, ay0 - 2.5)]).close()
-             .extrude(1.0))
-    b = b.cut(arrow)
-    # latch beams: a slot frees a strip along each long edge; a bump in the
-    # middle of the strip clicks into the groove in the front's wall
-    for s in (1, -1):
-        slot_y = s * (pw / 2 - LATCH_T - LATCH_SLOT / 2)
-        b = b.cut(cq.Workplane("XY").box(LATCH_L, LATCH_SLOT, 40).translate((latch_x, slot_y, 0))
-                  .edges("|Z").fillet(LATCH_SLOT / 2 - 0.01))
-        b = b.union(_latch_bump(latch_x, s, s * (pw / 2 - 0.01), LATCH_BUMP, LATCH_BUMP_L))
+    # Jon's logo on the wall face, and the screw size beside the keyholes
+    b = b.cut(_logo())
+    b = b.cut(_label())
+    # latch beam: a slot frees a strip along the USB edge; a bump in the
+    # middle of the strip clicks into the groove in the end wall
+    slot_x = latch_x_edge - LATCH_T - LATCH_SLOT / 2
+    b = b.cut(cq.Workplane("XY").box(LATCH_SLOT, LATCH_L, 40).translate((slot_x, 0, 0))
+              .edges("|Z").fillet(LATCH_SLOT / 2 - 0.01))
+    b = b.union(_latch_bump(latch_x_edge - 0.01, LATCH_BUMP, LATCH_BUMP_L))
     # hook at the -X end
     b = b.union(_hook())
     # the QT Py is clamped against its ledges by ribs along its long edges,
@@ -412,10 +410,12 @@ def back():
     if MAGNETS:
         # pockets with a retaining ring; a pad on the inside makes room for it
         pad_h = MAG_FLOOR + MAG_H + MAG_RING_T - BACK_T
+        clip = cq.Workplane("XY").rect(pl, pw).extrude(40).translate((0, 0, -20))
         for (x, y) in mag_pts:
             if pad_h > 0:
                 b = b.union(cq.Workplane("XY").workplane(offset=back_in_z - pad_h)
-                            .center(x, y).circle(MAG_D / 2 + MAG_WALL).extrude(pad_h + 0.01))
+                            .center(x, y).circle(MAG_D / 2 + MAG_WALL).extrude(pad_h + 0.01)
+                            .intersect(clip))
             b = b.cut(cq.Workplane("XY").workplane(offset=OUT_H - MAG_FLOOR - MAG_H)
                       .center(x, y).circle(MAG_D / 2).extrude(MAG_H))
             b = b.cut(cq.Workplane("XY").workplane(offset=back_in_z - pad_h - 0.01)
