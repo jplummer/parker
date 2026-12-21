@@ -1,14 +1,14 @@
-# Parker enclosure v3
+# Parker enclosure v4
 
 A snap-together case for the QT Py S3 and VL53L1X. Both boards snap face-down into the front, and the back snaps into the front. You don't need any screws except the two that hold the back to the wall, and magnets can replace those.
 
-v3 replaces the v2 base-and-cover design. It keeps the sensor's hole pattern from the Onshape v1.3 plate (Temporary garage ToF enclosure v1.3), and the cover-window guidance from the [design doc](../../garage-parking-indicator-design.md).
+v4 fits the boards from Adafruit's own CAD files instead of estimates (see `reference/`), and follows Jon's review of v3: each board sits as close to the front as its tallest part allows, a small chamfered window over the sensor chip, a round LED window with a light rib, chamfers instead of fillets on the bed, through-holes for pegs, no unsupported overhangs, and a back that fits only one way.
 
 ![Front, inside of the front, and both sides of the back](enclosure-preview.png)
 
 ![Sections through the assembly](enclosure-section.png)
 
-Outside size: 61.9 × 27.8 × 12.4 mm, plus the optional eyebrow.
+Outside size: 59.9 × 27.8 × 10.1 mm (v3 was 61.9 × 27.8 × 12.4), plus the optional eyebrow.
 
 ## Files
 
@@ -16,43 +16,44 @@ Outside size: 61.9 × 27.8 × 12.4 mm, plus the optional eyebrow.
 - `parker-front.step` / `.stl` – the visible shell.
 - `parker-back.step` / `.stl` – the wall plate.
 - `parker-eyebrow.step` / `.stl` – optional sun shade.
+- `reference/` – Adafruit's board files, the source for every board dimension in the model: `5426 QT Py ESP32-S3.step` and `3967 VL53L1X TOF Sensor.step` from [Adafruit_CAD_Parts](https://github.com/adafruit/Adafruit_CAD_Parts), and the EagleCAD layouts `Adafruit QT Py ESP32-S3.brd` ([Adafruit-QT-Py-ESP32-S3-PCB](https://github.com/adafruit/Adafruit-QT-Py-ESP32-S3-PCB)) and `Adafruit VL53L1X.brd` ([Adafruit-VL53L1X-PCB](https://github.com/adafruit/Adafruit-VL53L1X-PCB)). The layouts give part positions; the STEP models give heights. `qtpy_xy()` and `sensor_xy()` in the script map a board's own coordinates into the case.
 
 ## What it does
 
-- **Boards snap into the front.** The sensor drops onto two pegs through its mounting holes, and two hooks on its long edges click over the back of the board. The QT Py sits on two ledges against an end stop, with its USB-C jack at the slot, and two hooks hold it. To remove a board, ease a hook back with a fingernail.
-- **Calibrate button.** A flexure tongue in the front sits over BOOT, with a plunger underneath. Press the dimple and the plunger presses the button, then the tongue springs back.
-- **Reset pinhole.** A 1.6 mm hole over RESET, with a guide tube so a paperclip lands on the button.
-- **Back snaps in.** Four hooks on the back catch grooves inside the front's long walls. There's a pry notch at the sensor end for a flat screwdriver.
+- **Boards snap into the front.** The sensor drops onto two pegs through two of its mounting holes, and two hooks on its long edges click over the back of the board. The QT Py sits on two ledges along its long edges, with its USB-C jack in the slot, and two hooks hold it. Two short stops at its far end sit either side of the STEMMA QT jack, so the cable plugs straight in. To remove a board, ease a hook back with a fingernail.
+- **Each board at its own depth.** The front is 1.2 mm thick, and each board sits 0.2 mm below its tallest part: the USB-C jack on the QT Py, the STEMMA QT jacks on the sensor.
+- **Calibrate button.** A flexure tongue in the front sits over BOOT, hinged toward the USB end, with a plunger underneath. Press the dimple and the plunger presses the button, then the tongue springs back.
+- **Reset pinhole.** A 1.6 mm hole over RESET, beside BOOT, with a guide tube so a paperclip lands on the button.
+- **Back snaps in, one way only.** Four hooks on the back catch grooves inside the front's long walls, and the back rests on three corner columns. The fourth column, at the USB end, runs full height and passes through a notch in the back, so the back won't go in turned around. An arrow on the wall side points to the USB end. There's a pry notch at the sensor end for a flat screwdriver.
 - **Mounting.** Screw the back to the wall with two #6 flat head screws, then snap the front on. You can pull the front off later without touching the wall. For steel surfaces, use two 8 × 2 mm disc magnets sealed inside the back. You drop them in during a pause in the print, and the print closes over them, so there's no glue and nothing to pop out. About 0.6 mm of plastic sits between each magnet and the steel.
-- **Sensor aperture.** A bare opening with no window. A close throat flares outward at 40°, which clears the 27° receiver field of view.
-- **Eyebrow.** Optional. It pegs into two holes above the aperture and leans out along the same 40° flare. Glue it if the pegs are loose.
-- **NeoPixel.** The front is thinned to 0.6 mm over the QT Py, so the LED glows through.
+- **Sensor window.** A bare opening, no cover. A boss reaches down to 0.3 mm above the chip, and the window at its bottom is the chip plus 0.3 mm each side (3.1 × 5.5 mm), so the board doesn't show. It flares out at 40° to the front face, which clears the 27° receiver field of view.
+- **Eyebrow.** Optional. It pegs into two through-holes above the window and leans out along the same 40° flare. Glue it if the pegs are loose.
+- **NeoPixel.** A round 3 mm window, thinned to 0.6 mm, sits over the LED. A rib around it reaches down toward the board to keep the light from spreading through the front. It stops 0.2 mm short of the capacitors beside the LED, and is cut back where it meets the STEMMA QT jack.
 
 Mount it with the USB-C end pointing down, so the eyebrow sits on top.
 
 ## Print settings
 
 - Front: face down, no supports. Use white or natural PETG, so the NeoPixel shows through and the flexure springs back. PLA flexures tend to crack.
-- Back: wall side down, no supports. For magnets, add a pause (M601, or your slicer's "pause print" or color change) after the layer at 2.8 mm, so it stops before printing the layer at 3.0 mm. Drop a magnet into each pocket, then resume. The nozzle is steel and will tug at the magnets as it passes, so stack them all the same way up and press them flat; a snug fit holds them, and a dot of glue is a fallback if one lifts. The rebuild prints the pause height, and it moves if you change `MAG_FLOOR`, `MAG_H`, or the layer height. Skip the pause and the pockets stay sealed and empty.
+- Back: wall side down, no supports. The bed edges are chamfered. For magnets, add a pause (M601, or your slicer's "pause print" or color change) after the layer at 2.8 mm, so it stops before printing the layer at 3.0 mm. Drop a magnet into each pocket, then resume. The nozzle is steel and will tug at the magnets as it passes, so stack them all the same way up and press them flat; a snug fit holds them, and a dot of glue is a fallback if one lifts. The rebuild prints the pause height, and it moves if you change `MAG_FLOOR`, `MAG_H`, or the layer height. Skip the pause and the pockets stay sealed and empty.
 - Eyebrow: on its side, or flat with its pegs up.
-- 0.2 mm layers, 3 walls, 20% infill. Print the first layer at 0.2 mm, because the flexure tongue is five layers thick.
+- 0.2 mm layers, 3 walls, 20% infill. Print the first layer at 0.2 mm, because the flexure tongue is five layers thick and the front six.
 
 ## Assembly
 
-1. Plug the STEMMA QT cable into the sensor's connector at the end nearest the gap.
+1. Plug the STEMMA QT cable into the sensor's jack at the end nearest the gap.
 2. Press the sensor face-down onto the pegs until both hooks click.
-3. Plug the cable into the QT Py, then press the QT Py face-down onto its ledges, USB-C into the slot, until its hooks click.
+3. Plug the cable into the QT Py's jack, at the end away from USB-C, then press the QT Py face-down onto its ledges, USB-C into the slot, until its hooks click. Fold the spare cable into the gap between the boards.
 4. Screw the back to the wall, or stick it to steel with the sealed-in magnets.
 5. Plug the USB-C cable through the slot and snap the front onto the back.
 
-## Check with calipers before the first print
+## Check before the first print
 
-The datasheets don't give these. Each one is a constant in `parker_enclosure.py`. The boards sit face-down, so measure positions as seen from the front, which is the board's top view flipped left to right.
+Board dimensions now come from Adafruit's files, so most of the old caliper list is gone. Three things are still worth a look:
 
-- `BTN_FROM_USB_EDGE`, `BTN_OFFSET_Y`, `BOOT_SIDE`: where the QT Py's buttons are, and which one is BOOT. This matters more than before, because the plunger has to land on the button.
-- `BTN_H`: how far the buttons stand off the board.
-- `QTPY_FRONT_CLEAR`, `QTPY_PCB_T`, `QTPY_BACK_CLEAR`: USB-C jack height, board thickness, and room for the STEMMA QT plug on the underside.
-- `CHIP_DX`, `CHIP_DY`: where the VL53L1X chip sits on its breakout. The model assumes centered. The throat absorbs about 2 mm of error.
+- **Board version.** Adafruit's files are for the QT Py ESP32-S3 (5426). Parker uses the 2MB PSRAM version (5700). Adafruit's guide covers both as versions of one board, which differ in the chip, but Adafruit doesn't say outright that they share a layout. Compare your board with `reference/5426 QT Py ESP32-S3.step`: BOOT and RESET in a line about 4 mm apart near the middle of one long edge, the NeoPixel on the other side, the STEMMA QT jack at the far end from USB-C.
+- `QTPY_PCB_T`: Adafruit's model shows the QT Py at 1.57 mm. Measure it; a thinner board leaves a gap under the hooks.
+- `GAP` (10 mm between the boards) holds the two plugs and the folded cable. Check that your STEMMA QT cable folds into it. Longer cables need a bigger gap.
 
 The snap fits use 0.2 mm clearance and 0.6–0.7 mm hook lips. Snaps that are too tight or too loose are the most likely thing to change after a first print. Adjust `FIT`, `HOOK_LIP`, and `SNAP_LIP`.
 
