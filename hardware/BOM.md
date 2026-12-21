@@ -21,7 +21,7 @@ Electronics total: about $37, plus shipping from two vendors.
 | Qty | Part | Used for |
 |---|---|---|
 | 2 | #6 × 1 in flat head wood screw, plus drywall anchors if needed | Back plate to the garage wall |
-| 2 | 8 × 2 mm neodymium disc magnet (optional) | Mounting on steel instead of screws; dropped into the back during a print pause and sealed in |
+| 2 | 8 × 2 mm neodymium disc magnet (optional) | Mounting on steel instead of screws; dropped into the back during a print pause and held by a printed ring |
 
 The boards and the case snap together, so no other screws are needed.
 
@@ -29,11 +29,10 @@ The boards and the case snap together, so no other screws are needed.
 
 | Qty | Part | File | Material |
 |---|---|---|---|
-| 1 | Front | [`enclosure/parker-front.stl`](enclosure/parker-front.stl) | White or natural PETG, so the NeoPixel glows through and the button flexure springs back |
+| 1 | Front | [`enclosure/parker-front.stl`](enclosure/parker-front.stl) | PETG, so the button flexure springs back |
 | 1 | Back | [`enclosure/parker-back.stl`](enclosure/parker-back.stl) | Any PETG or PLA |
-| 1 | Eyebrow (optional) | [`enclosure/parker-eyebrow.stl`](enclosure/parker-eyebrow.stl) | Any |
 
-Under 15 g of filament for all three. See [`enclosure/README.md`](enclosure/README.md) for print settings and assembly.
+Under 15 g of filament for both. See [`enclosure/README.md`](enclosure/README.md) for print settings and assembly.
 
 ## Bring-up checklist for a new unit
 

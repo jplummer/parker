@@ -1,18 +1,22 @@
 """
-Parker enclosure, v4: snap-together, fitted to Adafruit's board files.
+Parker enclosure, v5: snap-together, fitted to Adafruit's board files.
 
-Parametric CadQuery model. Three printed parts:
-  front   - the visible shell. Both boards snap into it face-down, each as
+Parametric CadQuery model. Two printed parts:
+  front   - the visible shell. Both boards drop into it face-down, each as
             close to the front as its tallest part allows: the VL53L1X on two
-            locating pegs plus two hooks, the QT Py ESP32-S3 on side ledges
-            plus two hooks. A small chamfered window over the sensor chip, a
-            round LED window with a light rib, a flexure push button over
+            locating pegs, the QT Py ESP32-S3 on side ledges, each between
+            two guides; ribs on the back clamp them in place, so nothing on
+            the boards has to snap. A small chamfered window over the sensor chip, a
+            round open LED window with a light rib, a flexure push button over
             BOOT (calibrate), a pinhole over RESET, and a USB-C slot.
-  back    - flat plate that snaps into the front with four cantilever hooks.
-            It fits only one way: a key column in one corner of the front
-            passes through a notch in the back. Screw it to the wall, or seal
-            two 8 x 2 mm disc magnets inside it with a print pause.
-  eyebrow - optional sun shade that pegs into the front above the window.
+  back    - flat plate that snaps into the front with four latch beams. Each
+            beam is a strip along the plate's edge, freed by a slot, with a
+            bump that clicks into a groove in the front's wall. The beams
+            lie flat in the print, so they flex along the filament instead
+            of across layers. The back fits only one way: a key column in one
+            corner of the front passes through a notch in it. Screw it to the
+            wall, or hold two 8 x 2 mm disc magnets in it: drop them in during
+            a print pause, and a ring printed over each edge keeps them in.
 
 Run:  python parker_enclosure.py      (writes STEP + STL next to this file)
 
@@ -85,7 +89,7 @@ BOSS_L, BOSS_W = 8.0, 10.0     # boss footprint, clear of the STEMMA jacks
 
 # LED window: round, thin, with a rib around it down toward the board
 LED_WIN_D = 3.0
-DIFFUSER_T = 0.6
+DIFFUSER_T = 0.0               # 0 = open hole; a 0.6 mm skin of white PETG was too dim
 LED_RIB_ID, LED_RIB_T = 3.0, 0.8
 
 # flexure button over BOOT: a tongue cut free on three sides, hinged on its
@@ -97,34 +101,41 @@ PLUNGER_GAP = 0.3
 PINHOLE_D, PINHOLE_WALL = 1.6, 0.6
 USB_SLOT_PAD = 0.3             # each side of the receptacle mouth
 
-# board snap hooks
-HOOK_W, HOOK_T, HOOK_LIP = 4.0, 1.2, 0.6
+# boards: no snap hooks (printed upright, they broke after one use). Plain
+# guides beside each board locate it, and ribs on the back clamp it against
+# the front's posts and ledges, CLAMP_GAP short of touching.
+GUIDE_W, GUIDE_T = 4.0, 1.2
+CLAMP_GAP = 0.1
 
-# back snaps: cantilever arms on the back, catching a groove in the walls
-SNAP_W, SNAP_T, SNAP_LIP = 5.0, 1.2, 0.7
+# back latches: a beam along each long edge of the plate, fixed at both ends
+# and freed by a slot behind it, with a bump in the middle that clicks into
+# a groove in the front's wall. 45 degree ramps both ways: it prints without
+# overhangs and pulls apart by hand. Peak strain ~12 * bump * t / L^2 = 2.3%.
+LATCH_L, LATCH_T, LATCH_SLOT = 16.0, 1.0, 0.8
+LATCH_BUMP, LATCH_BUMP_L, LATCH_FLAT = 0.5, 5.0, 0.4
 
 # corner columns: the back rests on three; the fourth is the orientation key
 # and passes through a notch in the back, so the back fits one way only
 KEY_X, KEY_Y = 2.5, 2.6
 
-# magnets: 8 mm x 2 mm discs, sealed inside the back. The back prints wall
-# side down: MAG_FLOOR of skin, then the pocket, then a pause to drop the
-# magnets in, then MAG_ROOF printed over them. Keep all three multiples of
-# LAYER_H so the pocket top lands on a layer boundary.
+# magnets: 8 mm x 2 mm discs, held in the back. The back prints wall side
+# down: MAG_FLOOR of skin, then the pocket, then a pause to drop the magnets
+# in, then a ring MAG_RING_T thick printed over each magnet's edge. The open
+# centre lets you push a magnet out of a test print. Keep the thicknesses
+# multiples of LAYER_H so the pocket top lands on a layer boundary.
 MAGNETS = True
 MAG_D, MAG_H = 8.3, 2.2         # pocket: 0.3 mm over diameter, 0.2 mm headroom
 MAG_FLOOR = 0.6                 # plastic between magnet and the steel
-MAG_ROOF = 0.6                  # sealed over the magnet after the pause (3 layers)
+MAG_RING_T = 0.6                # printed over the magnet's edge after the pause (3 layers)
+MAG_RING_ID = 6.0               # open centre; the ring covers 1 mm of the magnet's edge
 MAG_WALL = 0.6                  # pad rim; keeps the pads 0.25 mm clear of both boards in X
 LAYER_H = 0.2
 
 # wall screws: #6 flat head
 WALL_SCREW_D, WALL_CSK_D = 3.6, 7.4
 
-EYEBROW_H, EYEBROW_T, EYEBROW_PEG_D = 7.0, 1.6, 2.0
-
 # ---------------------------------------------------------------- derived
-INNER_W = SENSOR_W + 2 * (CLEAR + 2.6)     # room for hooks beside the boards
+INNER_W = SENSOR_W + 2 * (CLEAR + 2.6)     # room for guides and latches beside the boards
 INNER_L = CLEAR + SENSOR_L + GAP + QTPY_L + FIT
 OUT_X0, OUT_X1 = -INNER_L / 2 - WALL, INNER_L / 2 + USB_WALL
 OUT_L, OUT_W = OUT_X1 - OUT_X0, INNER_W + 2 * WALL
@@ -163,8 +174,7 @@ reset_x, reset_y = qtpy_xy(*RESET_B)
 led_x, led_y = qtpy_xy(*LED_B)
 btn_top_z = qtpy_face_z - BTN_H
 
-snap_z0 = back_in_z - 4.5                            # groove position
-snap_xs = (sensor_cx - 7.5, qtpy_cx + 4.5)   # clear of the board hooks
+latch_xs = (-16.0, 16.0)       # clear of the corner columns, magnets and screws
 mag_pts = [(gap_cx, 6.0), (gap_cx, -6.0)]
 wall_screw_xs = (sensor_cx, qtpy_cx + 3.0)
 corners = [(sx * (INNER_L / 2 - KEY_X / 2), sy * (INNER_W / 2 - KEY_Y / 2))
@@ -201,20 +211,20 @@ def front():
                 .circle(2.0).extrude(sensor_face_z - z_in + 0.01))
     c = c.union(cq.Workplane("XY").workplane(offset=sensor_face_z).pushPoints(holes)
                 .circle(SENSOR_HOLE_D / 2 - 0.15).extrude(SENSOR_PCB_T + 0.6))
-    # two hooks on the long edges
+    # two guides on the long edges
     for s in (1, -1):
-        y = s * (SENSOR_W / 2 + FIT + HOOK_T / 2)
-        c = c.union(_board_hook(sensor_cx, y, -s, sensor_back_z))
+        y = s * (SENSOR_W / 2 + FIT + GUIDE_T / 2)
+        c = c.union(_board_guide(sensor_cx, y, sensor_back_z))
 
     # QT Py: ledges along both long edges (only castellated pads there),
-    # two stops at the far end either side of the STEMMA QT jack, two hooks
+    # two stops at the far end either side of the STEMMA QT jack, two guides
     for s in (1, -1):
         ledge = (cq.Workplane("XY").box(QTPY_L - 2.0, 1.2, qtpy_face_z - z_in + 0.01,
                                         centered=(True, True, False))
                  .translate((qtpy_cx, s * (QTPY_W / 2 - 0.4), z_in - 0.01)))
         c = c.union(ledge)
-        y = s * (QTPY_W / 2 + FIT + HOOK_T / 2)
-        c = c.union(_board_hook(qtpy_cx - 3.0, y, -s, qtpy_back_z))
+        y = s * (QTPY_W / 2 + FIT + GUIDE_T / 2)
+        c = c.union(_board_guide(qtpy_cx - 3.0, y, qtpy_back_z))
     jy0 = qtpy_xy(STEMMA_BX[0], 0)[1] - 1.0          # the jack, plus room for the plug
     jy1 = qtpy_xy(STEMMA_BX[1], 0)[1] + 1.0
     for y0, y1 in ((-QTPY_W / 2, jy0), (jy1, QTPY_W / 2)):
@@ -225,7 +235,7 @@ def front():
                     .translate((qtpy_x0 - FIT - 0.6, (y0 + y1) / 2, z_in - 0.01)))
 
     # round LED window, thin, with a rib around it toward the board
-    c = c.cut(cq.Workplane("XY").workplane(offset=DIFFUSER_T).center(led_x, led_y)
+    c = c.cut(cq.Workplane("XY").workplane(offset=DIFFUSER_T - 0.01).center(led_x, led_y)
               .circle(LED_WIN_D / 2).extrude(FRONT_T))
     rib_bottom = qtpy_face_z - LED_NEIGHBOUR_H - 0.2
     rib = (cq.Workplane("XY").workplane(offset=z_in - 0.01).center(led_x, led_y)
@@ -270,13 +280,11 @@ def front():
               .extrude(USB_WALL + 2)
               .edges("|X").chamfer(0.8))
 
-    # grooves for the back's snap hooks, in both long walls
-    for x in snap_xs:
+    # grooves for the back's latch bumps, in both long walls
+    for x in latch_xs:
         for s in (1, -1):
-            c = c.cut(cq.Workplane("XY")
-                      .box(SNAP_W + 1.0, 2 * (SNAP_LIP + FIT), 1.4,
-                           centered=(True, True, False))
-                      .translate((x, s * INNER_W / 2, snap_z0)))
+            c = c.cut(_latch_bump(x, s, s * (INNER_W / 2 - 0.01), LATCH_BUMP + FIT,
+                                  LATCH_BUMP_L + 2 * FIT, grow=FIT))
     # corner columns: the back rests on three, the key runs full height
     for (x, y) in corners:
         top = OUT_H if (x, y) == key_corner else back_in_z
@@ -286,28 +294,26 @@ def front():
     # pry notch at the -X end of the back edge
     c = c.cut(cq.Workplane("XY").box(WALL * 3, 6, 1.6, centered=(True, True, False))
               .translate((OUT_X0, 0, OUT_H - 1.6)))
-
-    # eyebrow peg holes above the window (the -X side once mounted), through
-    ex = chip_x - (CHIP_L / 2 + WINDOW_MARGIN + grow) - EYEBROW_T / 2
-    for y in (-5.0, 5.0):
-        c = c.cut(cq.Workplane("XY").workplane(offset=-0.01).center(ex, y)
-                  .circle(EYEBROW_PEG_D / 2 + 0.1).extrude(boss_z + 0.02))
     return c
 
 
-def _board_hook(x, y, toward, z_board_back):
-    """Hook rising from the inside of the front; lip leans toward the board."""
-    h = z_board_back - z_in + FIT
-    ramp = min(1.4, back_in_z - FIT - (z_in + h))    # stop short of the back
-    arm = (cq.Workplane("XY").box(HOOK_W, HOOK_T, h + ramp, centered=(True, True, False))
-           .translate((x, y, z_in - 0.01)))
-    edge = y + toward * HOOK_T / 2
-    # triangle in YZ: flat catch at the board's back face, ramp above it
-    pts = [(edge, z_in + h), (edge + toward * HOOK_LIP, z_in + h),
-           (edge, z_in + h + ramp)]
-    lip = (cq.Workplane("YZ").polyline(pts).close()
-           .extrude(HOOK_W / 2, both=True).translate((x, 0, 0)))
-    return arm.union(lip)
+def _latch_bump(x, s, y_base, depth, length, grow=0.0):
+    """Bump (or groove, with grow) on a long side: 45 degree ramps, flat top.
+    y_base is where it starts; it sticks out by depth toward s * Y."""
+    z0 = back_in_z - grow
+    z1 = z0 + depth
+    z2 = z1 + LATCH_FLAT + 2 * grow
+    z3 = z2 + depth
+    pts = [(y_base, z0), (y_base + s * depth, z1), (y_base + s * depth, z2), (y_base, z3)]
+    return (cq.Workplane("YZ").polyline(pts).close()
+            .extrude(length / 2, both=True).translate((x, 0, 0)))
+
+
+def _board_guide(x, y, z_board_back):
+    """Post beside a board's edge, up to its back face: locates, doesn't flex."""
+    return (cq.Workplane("XY").box(GUIDE_W, GUIDE_T, z_board_back - z_in + 0.01,
+                                   centered=(True, True, False))
+            .translate((x, y, z_in - 0.01)))
 
 
 def back():
@@ -324,26 +330,24 @@ def back():
              .polyline([(ax0, ay0 + 2.5), (ax0 + 4.0, ay0), (ax0, ay0 - 2.5)]).close()
              .extrude(1.0))
     b = b.cut(arrow)
-    # snap arms pointing toward the front, hooks outward into the grooves
-    arm_len = back_in_z - snap_z0
-    for x in snap_xs:
+    # latch beams: a slot frees a strip along each long edge; a bump in the
+    # middle of the strip clicks into the groove in the front's wall
+    for x in latch_xs:
         for s in (1, -1):
-            y = s * (pw / 2 - SNAP_T / 2 - 0.6)
-            arm = (cq.Workplane("XY").box(SNAP_W, SNAP_T, arm_len + 0.01,
-                                          centered=(True, True, False))
-                   .translate((x, y, snap_z0)))
-            edge = y + s * SNAP_T / 2
-            pts = [(edge, snap_z0), (edge, snap_z0 + 1.2),
-                   (edge + s * (SNAP_LIP + 0.6), snap_z0 + 1.2),
-                   (edge + s * (SNAP_LIP + 0.6), snap_z0 + 0.6)]
-            lip = (cq.Workplane("YZ").polyline(pts).close()
-                   .extrude(SNAP_W / 2, both=True).translate((x, 0, 0)))
-            b = b.union(arm).union(lip)
-    # light ribs that press the sensor board against its posts
+            slot_y = s * (pw / 2 - LATCH_T - LATCH_SLOT / 2)
+            b = b.cut(cq.Workplane("XY").box(LATCH_L, LATCH_SLOT, 40).translate((x, slot_y, 0))
+                      .edges("|Z").fillet(LATCH_SLOT / 2 - 0.01))
+            b = b.union(_latch_bump(x, s, s * (pw / 2 - 0.01), LATCH_BUMP, LATCH_BUMP_L))
+    # ribs that clamp the boards: the sensor against its posts, the QT Py
+    # against its ledges (along its long edges, where the underside is bare)
     for s in (1, -1):
-        b = b.union(cq.Workplane("XY").box(8, 1.2, back_in_z - sensor_back_z - FIT + 0.01,
+        b = b.union(cq.Workplane("XY").box(8, 1.2, back_in_z - sensor_back_z - CLAMP_GAP + 0.01,
                                            centered=(True, True, False))
-                    .translate((sensor_cx, s * 5.0, sensor_back_z + FIT)))
+                    .translate((sensor_cx, s * 5.0, sensor_back_z + CLAMP_GAP)))
+        b = b.union(cq.Workplane("XY").box(QTPY_L - 4.0, 1.0,
+                                           back_in_z - qtpy_back_z - CLAMP_GAP + 0.01,
+                                           centered=(True, True, False))
+                    .translate((qtpy_cx, s * (QTPY_W / 2 - 0.6), qtpy_back_z + CLAMP_GAP)))
     # wall screws, countersunk on the inside so the head sits flush
     for x in wall_screw_xs:
         b = b.cut(cq.Workplane("XY").center(x, 0).circle(WALL_SCREW_D / 2).extrude(40))
@@ -351,35 +355,22 @@ def back():
         b = b.cut(cq.Solid.makeCone(WALL_CSK_D / 2, WALL_SCREW_D / 2, h,
                                     pnt=cq.Vector(x, 0, back_in_z - 0.01)))
     if MAGNETS:
-        # sealed pockets; a pad on the inside makes room for the roof
-        pad_h = MAG_FLOOR + MAG_H + MAG_ROOF - BACK_T
+        # pockets with a retaining ring; a pad on the inside makes room for it
+        pad_h = MAG_FLOOR + MAG_H + MAG_RING_T - BACK_T
         for (x, y) in mag_pts:
             if pad_h > 0:
                 b = b.union(cq.Workplane("XY").workplane(offset=back_in_z - pad_h)
                             .center(x, y).circle(MAG_D / 2 + MAG_WALL).extrude(pad_h + 0.01))
             b = b.cut(cq.Workplane("XY").workplane(offset=OUT_H - MAG_FLOOR - MAG_H)
                       .center(x, y).circle(MAG_D / 2).extrude(MAG_H))
+            b = b.cut(cq.Workplane("XY").workplane(offset=back_in_z - pad_h - 0.01)
+                      .center(x, y).circle(MAG_RING_ID / 2).extrude(MAG_RING_T + 0.02))
     return b
 
 
 def mag_pause_z():
     # print height (from the bed) of the last layer before the pause
     return MAG_FLOOR + MAG_H
-
-
-def eyebrow():
-    # a hood leaning out along the window flare, with two pegs
-    slope = math.tan(math.radians(WINDOW_FLARE))
-    prof = (cq.Workplane("XZ")
-            .polyline([(0, 0), (EYEBROW_T, 0),
-                       (EYEBROW_T - EYEBROW_H * slope, -EYEBROW_H),
-                       (-EYEBROW_H * slope, -EYEBROW_H)]).close()
-            .extrude(10.0, both=True))
-    pegs = (cq.Workplane("XY").pushPoints([(EYEBROW_T / 2, -5.0), (EYEBROW_T / 2, 5.0)])
-            .circle(EYEBROW_PEG_D / 2).extrude(1.4))
-    base = cq.Workplane("XY").box(EYEBROW_T + 2.4, 20, 1.0, centered=(True, True, False)) \
-        .translate((EYEBROW_T / 2 - 1.2, 0, -1.0))
-    return prof.union(base).union(pegs)
 
 
 def notes():
@@ -392,8 +383,11 @@ def notes():
 
 if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
-    for name, part in (("parker-front", front()), ("parker-back", back()),
-                       ("parker-eyebrow", eyebrow())):
+    for old in ("parker-eyebrow",):
+        for ext in (".step", ".stl"):
+            if os.path.exists(os.path.join(here, old + ext)):
+                os.remove(os.path.join(here, old + ext))
+    for name, part in (("parker-front", front()), ("parker-back", back())):
         cq.exporters.export(part, os.path.join(here, name + ".step"))
         cq.exporters.export(part, os.path.join(here, name + ".stl"),
                             tolerance=0.02, angularTolerance=0.1)
