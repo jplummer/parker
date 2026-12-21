@@ -30,4 +30,4 @@ settings.toml
 
 # macOS alias files (Finder shortcuts kept locally for convenience,
 # not part of the project)
-enclosure
+/enclosure
