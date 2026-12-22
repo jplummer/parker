@@ -1,22 +1,26 @@
 """
-Parker enclosure, v7: snap-together, fitted to Adafruit's board files.
+Parker enclosure, v8: snap-together, fitted to Adafruit's board files.
 
-Parametric CadQuery model. Two printed parts:
+Parametric CadQuery model. Three printed parts:
   front   - the visible shell. Both boards drop into it face-down, each as
             close to the front as its tallest part allows: the VL53L1X on two
             locating pegs, the QT Py ESP32-S3 on side ledges, with the long
             walls as guides; ribs on the back clamp them in place, so nothing on
             the boards has to snap. A small chamfered window over the sensor chip, a
-            round open LED window with a light rib, a flexure push button over
-            BOOT (calibrate), a pinhole over RESET, and a USB-C slot.
+            round open LED window with a light rib, a round hole for the
+            button cap over BOOT (calibrate), a pinhole over RESET, a USB-C
+            slot, and a pry slot centered on the USB end at the seam.
   back    - flat plate with a hook at its sensor (top) end and a latch beam
             at its USB (bottom) end: a strip along the plate's edge, freed by
-            a slot, with a bump that clicks into a groove in the end wall. The
+            a slot, with two bumps that click into grooves in the end wall. The
             beam lies flat in the print, so it flexes along the filament
             instead of across layers. The hook makes it fit one way only. The
             assembled case hangs on two screws through keyholes in the back,
             or on steel with two 8 x 2 mm disc magnets: drop them in during a
             print pause, and a ring printed over each edge keeps them in.
+  button  - a round cap for BOOT. It drops into its hole from inside the
+            front before the QT Py goes in; a flange with a 45 degree seat
+            keeps it captive, and the board's own switch springs it back.
 
 Run:  python parker_enclosure.py      (writes STEP + STL next to this file)
 
@@ -29,9 +33,9 @@ EagleCAD layouts give part positions and the STEP models give part heights.
 sensor_xy() and qtpy_xy() map each board's own coordinates into the
 enclosure, so a position read off a layout can be used directly.
 
-Print the front face-down and the back wall-side-down; neither needs
-supports. Print the front in white or natural PETG so the NeoPixel shows,
-and so the flexure button springs back.
+Print the front and the button face-down and the back wall-side-down;
+none needs supports. Print the front in white or natural PETG so the
+NeoPixel shows.
 """
 import math
 import os
@@ -94,12 +98,15 @@ LED_WIN_D = 3.0
 DIFFUSER_T = 0.0               # 0 = open hole; a 0.6 mm skin of white PETG was too dim
 LED_RIB_ID, LED_RIB_T = 3.0, 0.8
 
-# flexure button over BOOT: a round head on a neck, cut free by a slot and
-# hinged where the neck meets the front, toward +X, clear of the RESET pinhole
-FLEX_HEAD_D, FLEX_NECK_W, FLEX_HINGE = 4.0, 3.0, 5.5   # hinge: from the button centre
-FLEX_T, FLEX_SLOT = 1.0, 0.5
-PLUNGER_D = 2.4
-PLUNGER_GAP = 0.3
+# button cap over BOOT: a separate round cap in a round hole. Its head stands
+# CAP_PROUD out of the face; a 45 degree cone under the head seats in a matching
+# countersink inside the front, and a flange above it keeps it from falling
+# out. Both 45 degree faces print without supports. The plunger stops CAP_GAP
+# short of the switch, so the cap floats that much and the switch returns it.
+CAP_D, CAP_PROUD, CAP_CLEAR = 3.6, 0.4, 0.15
+CAP_SEAT = 0.5                 # height of the 45 degree seat, ending at the inside face
+CAP_FLANGE_T = 0.4
+CAP_PLUNGER_D, CAP_GAP = 2.4, 0.2
 PINHOLE_D, PINHOLE_WALL = 1.6, 0.5
 USB_SLOT_PAD = 0.3             # each side of the receptacle mouth
 
@@ -117,23 +124,27 @@ BACK_FIT = 0.1                 # back to the walls, all round
 HOOK_W, HOOK_DEPTH, HOOK_FLAT, HOOK_FIT = 12.0, 1.0, 0.4, 0.05
 HOOK_RELIEF = 0.4              # lets the hook swing in with the USB end tilted up
 # latch: a beam along the back's USB (+X) edge, fixed at both ends and freed
-# by a slot behind it, with a bump in the middle that clicks into a groove in
-# the USB end wall. 45 degree ramps both ways: it prints without overhangs and
-# pulls apart by hand. Peak strain ~12 * deflection * t / L^2 = 2.4%.
+# by a slot behind it, with two bumps either side of the middle that click
+# into grooves in the USB end wall; the pry slot sits between them. 45 degree
+# ramps both ways: it prints without overhangs and pulls apart by hand. The
+# beam is thinner than v7's (0.8 vs 1.0) because two off-centre bumps make it
+# stiffer; peak strain stays around 2%.
 # The groove sits LATCH_PRELOAD lower than the bump, so the bump's ramp keeps
 # pulling the back down onto the boards: no rattle.
-LATCH_L, LATCH_T, LATCH_SLOT = 14.0, 1.0, 0.8
-LATCH_BUMP, LATCH_BUMP_L, LATCH_FLAT = 0.5, 5.0, 0.4
+LATCH_L, LATCH_T, LATCH_SLOT = 14.0, 0.8, 0.8
+LATCH_BUMP, LATCH_BUMP_L, LATCH_FLAT = 0.5, 2.5, 0.4
+LATCH_BUMP_Y = 3.0             # each bump's centre, either side of the pry slot
 LATCH_FIT, LATCH_PRELOAD = 0.05, 0.1
-# pry slot at the bottom (USB) end, at the seam, beside the latch groove
-PRY_W, PRY_H, PRY_Y = 5.0, 1.2, -6.0
+# pry slot at the bottom (USB) end, at the seam, centred between the grooves:
+# a 3 mm flat screwdriver fits
+PRY_W, PRY_H, PRY_Y = 3.0, 1.2, 0.0
 
 # logo, debossed into the wall side of the back (Jon's JP mark: four bars,
 # from JP_logo.svg, 600 x 600 viewBox), with the top of the mark toward -X
 LOGO_RECTS = [(50, 450, 100, 100), (183, 50, 100, 500), (317, 50, 100, 500), (450, 50, 100, 400)]
 LOGO_SIZE, LOGO_DEPTH = 12.0, 0.4    # mm across the mark's 500-unit extent
 # screw label, debossed beside the keyholes, reading upright when mounted
-LABEL_TEXT, LABEL_FONT, LABEL_SIZE = "#6/M3 pan", "DIN Alternate", 3.0
+LABEL_TEXT, LABEL_FONT, LABEL_SIZE = "#6/M3", "DIN Alternate", 6.0
 
 # magnets: 8 mm x 2 mm discs, held in the back. The back prints wall side
 # down: MAG_FLOOR of skin, then the pocket, then a pause to drop the magnets
@@ -265,23 +276,12 @@ def front():
                   .translate((qtpy_x0, 0, qtpy_face_z - STEMMA_H - 0.2)))
     c = c.union(rib)
 
-    # flexure button over BOOT: a slot frees a round head on a neck, hinged
-    # where the neck meets the front; thin it from inside, add a plunger
-    def tongue(grow, extra=0.0):
-        r = FLEX_HEAD_D / 2 + grow
-        head = cq.Workplane("XY").center(boot_x, boot_y).circle(r).extrude(FRONT_T + 1)
-        neck = (cq.Workplane("XY").box(FLEX_HINGE + extra, FLEX_NECK_W + 2 * grow, FRONT_T + 1,
-                                       centered=(False, True, False))
-                .translate((boot_x, boot_y, 0)))
-        return head.union(neck)
-    c = c.cut(tongue(0.0).translate((0, 0, FLEX_T)))
-    slot = tongue(FLEX_SLOT).cut(tongue(0.0, extra=1.0))
-    c = c.cut(slot.translate((0, 0, -0.5)))
-    c = c.union(cq.Workplane("XY").workplane(offset=FLEX_T - 0.01).center(boot_x, boot_y)
-                .circle(PLUNGER_D / 2).extrude(btn_top_z - PLUNGER_GAP - FLEX_T + 0.01))
-    # a shallow dimple on the face so a finger finds it
+    # round hole for the button cap, with a 45 degree countersink inside
+    hr = CAP_D / 2 + CAP_CLEAR
     c = c.cut(cq.Workplane("XY").workplane(offset=-0.01).center(boot_x, boot_y)
-              .circle(1.5).extrude(0.3))
+              .circle(hr).extrude(z_in + 0.02))
+    c = c.cut(cq.Workplane("XY").workplane(offset=z_in - CAP_SEAT).center(boot_x, boot_y)
+              .circle(hr).workplane(offset=CAP_SEAT + 0.01).circle(hr + CAP_SEAT + 0.01).loft())
 
     # pinhole over RESET, with a guide tube
     c = c.union(cq.Workplane("XY").workplane(offset=z_in - 0.01).center(reset_x, reset_y)
@@ -302,9 +302,10 @@ def front():
 
     # groove for the back's latch bump, in the USB end wall, set a little
     # low so the bump pulls the back down onto the boards
-    c = c.cut(_latch_bump(INNER_L / 2 - 0.01, LATCH_BUMP - BACK_FIT + LATCH_FIT + 0.01,
-                          LATCH_BUMP_L + 2 * LATCH_FIT, grow=LATCH_FIT)
-              .translate((0, 0, -LATCH_PRELOAD)))
+    for s in (1, -1):
+        c = c.cut(_latch_bump(INNER_L / 2 - 0.01, LATCH_BUMP - BACK_FIT + LATCH_FIT + 0.01,
+                              LATCH_BUMP_L + 2 * LATCH_FIT, grow=LATCH_FIT)
+                  .translate((0, s * LATCH_BUMP_Y, -LATCH_PRELOAD)))
     # groove for the back's hook, in the -X wall
     c = c.cut(_hook(HOOK_FIT))
     # pry slot in the USB end wall, at the seam with the back: hidden on the
@@ -381,12 +382,14 @@ def back():
     # Jon's logo on the wall face, and the screw size beside the keyholes
     b = b.cut(_logo())
     b = b.cut(_label())
-    # latch beam: a slot frees a strip along the USB edge; a bump in the
-    # middle of the strip clicks into the groove in the end wall
+    # latch beam: a slot frees a strip along the USB edge; two bumps on the
+    # strip click into the grooves in the end wall
     slot_x = latch_x_edge - LATCH_T - LATCH_SLOT / 2
     b = b.cut(cq.Workplane("XY").box(LATCH_SLOT, LATCH_L, 40).translate((slot_x, 0, 0))
               .edges("|Z").fillet(LATCH_SLOT / 2 - 0.01))
-    b = b.union(_latch_bump(latch_x_edge - 0.01, LATCH_BUMP, LATCH_BUMP_L))
+    for s in (1, -1):
+        b = b.union(_latch_bump(latch_x_edge - 0.01, LATCH_BUMP, LATCH_BUMP_L)
+                    .translate((0, s * LATCH_BUMP_Y, 0)))
     # hook at the -X end
     b = b.union(_hook())
     # the QT Py is clamped against its ledges by ribs along its long edges,
@@ -423,6 +426,25 @@ def back():
     return b
 
 
+def button():
+    """The BOOT cap, in place (seated against its countersink). Print it
+    head down."""
+    r, hr = CAP_D / 2, CAP_D / 2 + CAP_CLEAR
+    z_cone0 = z_in - CAP_SEAT - CAP_CLEAR        # cone touches the countersink
+    z_cone1 = z_cone0 + CAP_SEAT
+    head = (cq.Workplane("XY").workplane(offset=-CAP_PROUD).center(boot_x, boot_y)
+            .circle(r).extrude(z_cone0 + CAP_PROUD)
+            .faces("<Z").edges().chamfer(0.3))
+    cone = (cq.Workplane("XY").workplane(offset=z_cone0).center(boot_x, boot_y)
+            .circle(r).workplane(offset=CAP_SEAT).circle(r + CAP_SEAT).loft())
+    flange = (cq.Workplane("XY").workplane(offset=z_cone1).center(boot_x, boot_y)
+              .circle(r + CAP_SEAT).extrude(CAP_FLANGE_T))
+    plunger = (cq.Workplane("XY").workplane(offset=z_cone1 + CAP_FLANGE_T - 0.01)
+               .center(boot_x, boot_y).circle(CAP_PLUNGER_D / 2)
+               .extrude(btn_top_z - CAP_GAP - z_cone1 - CAP_FLANGE_T + 0.01))
+    return head.union(cone).union(flange).union(plunger)
+
+
 def mag_pause_z():
     # print height (from the bed) of the last layer before the pause
     return MAG_FLOOR + MAG_H
@@ -442,7 +464,8 @@ if __name__ == "__main__":
         for ext in (".step", ".stl"):
             if os.path.exists(os.path.join(here, old + ext)):
                 os.remove(os.path.join(here, old + ext))
-    for name, part in (("parker-front", front()), ("parker-back", back())):
+    for name, part in (("parker-front", front()), ("parker-back", back()),
+                       ("parker-button", button())):
         cq.exporters.export(part, os.path.join(here, name + ".step"))
         cq.exporters.export(part, os.path.join(here, name + ".stl"),
                             tolerance=0.02, angularTolerance=0.1)
