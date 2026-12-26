@@ -31,3 +31,9 @@ settings.toml
 # macOS alias files (Finder shortcuts kept locally for convenience,
 # not part of the project)
 /enclosure
+
+# Bambu Studio print files, kept locally
+hardware/enclosure/printme/
+
+# Code and logs update_parker.py copies off a Parker before updating it
+backup/

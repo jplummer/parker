@@ -16,7 +16,11 @@ What an update does, stopping at the first thing that goes wrong:
 4. Empties log.txt and deletes log-old.txt on Parker, so there's room for
    the new code and the next log starts fresh.
 5. Copies code.py and boot.py over.
-6. Restarts Parker normally and compares the files once more.
+6. Restarts Parker normally, and gives it time to start up.
+7. Stops the program, so nothing is being written when you unplug it, and
+   compares the files once more. It starts again when it next gets power.
+   Unplugging Parker in the middle of a write can destroy code.py, and
+   ejecting the drive doesn't stop Parker's own writing.
 
 Calibration lives in the chip's own memory, not on the drive, so none of
 this touches it. Needs macOS and nothing beyond Python's standard library.
@@ -43,6 +47,7 @@ ALL_FILES = CODE_FILES + [LOG_FILE, OLD_LOG_FILE]
 
 DRIVE_TIMEOUT_S = 60
 PROMPT_TIMEOUT_S = 10
+STARTUP_S = 8  # from the drive appearing to the program running; about 6 s on 2026-12-26
 SPARE_BYTES = 8 * 1024  # room for file-system overhead when checking for space
 
 SAFE_MODE_RESTART = [
@@ -224,11 +229,16 @@ def update():
                           "Run this again before unplugging.".format(e, folder))
     print("Restarting Parker normally...")
     restart(port, NORMAL_RESTART)
+    time.sleep(STARTUP_S)
+    port = find_parker()
+    print("Stopping Parker so it's safe to unplug...")
+    send_commands(port, [])
     different = differing_files()
     if different:
         raise UpdateError("These didn't copy correctly: {}. Parker's old files are in {}.".format(
             ", ".join(different), folder))
-    print("Done. Parker's code matches this folder. Eject CIRCUITPY before unplugging.")
+    print("Done. Parker's code matches this folder. It's stopped: eject CIRCUITPY and unplug it. "
+          "It starts by itself the next time it gets power.")
     return 0
 
 

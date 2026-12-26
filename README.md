@@ -12,7 +12,7 @@ See [`garage-parking-indicator-design.md`](garage-parking-indicator-design.md) f
 
 ## How it works
 
-The device sits in the garage watching for a car. Hold the button while the car is parked exactly where you want it, and it calibrates to that distance. After that, it stays low-power while the bay is empty or the car's correctly parked, wakes up as a car approaches, and gives feedback for three situations: approaching, correctly parked, and parked too far.
+The device sits in the garage watching for a car. With the car parked exactly where you want it, press the button and hold it until the light blinks. It shows blue while Parker measures, for about three seconds. Green blinks mean it saved the distance; red blinks mean it didn't, so try again. Let go early and nothing changes. Until a distance is set, it blinks blue every few seconds. After that, it stays low-power while the bay is empty or the car's correctly parked, wakes up as a car approaches, and gives feedback for three situations: approaching, correctly parked, and parked too far.
 
 A future version replaces the single status LED with a row of LEDs that converge as the car gets closer, going solid green once it's in the right spot. Not built yet — see the design doc's next-steps section.
 
@@ -35,6 +35,7 @@ To build another one, see [`hardware/BOM.md`](hardware/BOM.md) for the parts lis
 - `bench_test.py` — minimal hardware smoke test. Confirms the sensor answers over the STEMMA QT bus and prints distance readings, with no state machine logic. Run this before `code.py` on any new board to isolate hardware problems from logic problems.
 - `replay_test.py` — replays recorded arrivals through `code.py` on a computer, no board needed. Exits with an error if a check fails.
 - `update_parker.py` — puts this folder's code on a Parker that's already set up. See "Updating a Parker" below.
+- `logs/` — logs pulled off Parker that the design doc, the code, or a replay test relies on as evidence, named by date. Times are seconds since startup. Routine logs stay in `backup/`, which git ignores.
 - `hardware/` — bill of materials and the printable enclosure (parametric CadQuery source, STEP, and STL).
 - `.gitignore` — excludes firmware binaries, compiled libraries, `settings.toml`, and the usual OS/editor cruft.
 
@@ -53,11 +54,11 @@ Full detail on each step, plus what to do when something goes wrong, is in the d
 Plug Parker into a Mac with a USB data cable, keeping clear of the button beside the USB port, then:
 
 ```sh
-python3 update_parker.py           # back up, update, and check
+python3 update_parker.py           # back up, update, check, and stop
 python3 update_parker.py --check   # only compare; changes nothing
 ```
 
-An update tests the code, restarts Parker in Safe Mode if its drive is read-only, saves its code and logs to `backup/<date-time>/`, clears the logs on Parker, copies `code.py` and `boot.py`, then restarts and checks them. It stops at the first problem. Calibration isn't affected.
+An update tests the code, restarts Parker in Safe Mode if its drive is read-only, saves its code and logs to `backup/<date-time>/`, clears the logs on Parker, copies `code.py` and `boot.py`, then restarts and checks them. It finishes with Parker stopped, so nothing is being written when you unplug it; Parker starts by itself when it next gets power. It stops at the first problem. Calibration isn't affected.
 
 ## License
 

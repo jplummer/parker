@@ -70,9 +70,11 @@ class FakeClock:
 CLOCK = FakeClock()
 COLOR_LOG = []
 SENSOR_INITS = []  # fake-clock times the sensor was (re)initialized
+READ_TIMES = []  # when each distance reading was taken
 
 
-def install_stubs(readings, read_cost_s=0.05):
+def install_stubs(readings, read_cost_s=0.05, presses=(), pin_alarm_works=True):
+    """presses is a list of (start, end) times when the button is down."""
     t = types.ModuleType("time")
     t.monotonic = CLOCK.monotonic
     t.sleep = CLOCK.sleep
@@ -113,6 +115,7 @@ def install_stubs(readings, read_cost_s=0.05):
             peek()
             d = pending.pop(0)
             CLOCK.t += read_cost_s
+            READ_TIMES.append(CLOCK.t)
             return None if d is None else d / 10.0  # library reports cm
 
         def clear_interrupt(self):
@@ -135,6 +138,7 @@ def install_stubs(readings, read_cost_s=0.05):
     sys.modules["board"] = b
 
     del COLOR_LOG[:]
+    del READ_TIMES[:]
 
     class NeoPixel:
         def __init__(self, *a, **k):
@@ -149,12 +153,27 @@ def install_stubs(readings, read_cost_s=0.05):
     n.NeoPixel = NeoPixel
     sys.modules["neopixel"] = n
 
+    pins_in_use = set()
+
     class DigitalInOut:
         def __init__(self, pin):
-            self.value = True  # pull-up, not pressed
+            if pin in pins_in_use:
+                raise ValueError("{} in use".format(pin))
+            pins_in_use.add(pin)
+            self.pin = pin
+            self.is_input = False
 
         def switch_to_input(self, pull=None):
-            pass
+            self.is_input = True
+
+        def deinit(self):
+            pins_in_use.discard(self.pin)
+            self.is_input = False
+
+        @property
+        def value(self):  # pull-up, so True means not pressed
+            assert self.is_input, "read the button while it wasn't set up"
+            return not any(start <= CLOCK.t < end for start, end in presses)
 
     d = types.ModuleType("digitalio")
     d.DigitalInOut = DigitalInOut
@@ -196,9 +215,28 @@ def install_stubs(readings, read_cost_s=0.05):
     al = types.ModuleType("alarm")
     al.time = types.SimpleNamespace(TimeAlarm=TimeAlarm)
 
+    class PinAlarm:
+        """Like the board's: refuses a pin that a DigitalInOut holds."""
+        def __init__(self, pin, value, edge=False, pull=False):
+            if pin in pins_in_use or not pin_alarm_works:
+                raise ValueError("{} in use".format(pin))
+            assert not value and not edge and pull, "wouldn't wake on a press"
+
+    al.pin = types.SimpleNamespace(PinAlarm=PinAlarm)
+
+    slept_s = [0.0]
+
     def light_sleep_until_alarms(*alarms):
-        for a in alarms:
-            CLOCK.t = max(CLOCK.t, a.monotonic_time)
+        if slept_s[0] > DAY_S:
+            raise StopSim()  # a Parker with no distance set never runs out of readings
+        wake = max(CLOCK.t, min(a.monotonic_time for a in alarms
+                                if isinstance(a, TimeAlarm)))
+        if any(isinstance(a, PinAlarm) for a in alarms):
+            for start, end in presses:
+                if end > CLOCK.t:
+                    wake = min(wake, max(CLOCK.t, start))
+        slept_s[0] += wake - CLOCK.t
+        CLOCK.t = wake
 
     al.light_sleep_until_alarms = light_sleep_until_alarms
     sys.modules["alarm"] = al
@@ -209,31 +247,41 @@ COLOR_NAMES = {
     (0, 0, 0): "off",
     (0, 200, 0): "green (I see you)",
     (255, 170, 0): "yellow (getting close)",
-    (255, 20, 0): "red (stop here)",
+    (255, 20, 0): "red (stop here)",  # before 2026-12-26
     (0, 255, 0): "cal ok",
-    (255, 0, 0): "cal fail",
-    (0, 0, 255): "log write failed",
+    (255, 0, 0): "red (stop here)",  # also three blinks for "not saved"
+    (0, 0, 255): "blue (setting)",  # also a failed log write, at startup
 }
 
 
-def load(path, readings, home_mm=HOME_MM, uptime_s=0.0):
+START = "\ntry:\n    run()\nfinally:\n    save_log()"
+
+
+def load(path, readings, home_mm=HOME_MM, uptime_s=0.0, **stub_options):
     """Load code.py against the stubs without starting it."""
     import struct
 
     for name in ("time", "adafruit_vl53l1x", "board", "neopixel", "digitalio",
                  "microcontroller", "alarm", "watchdog"):
         sys.modules.pop(name, None)
-    mc = install_stubs(readings)
-    mc.nvm[0] = 0xA5
-    mc.nvm[1:5] = struct.pack("<f", home_mm)
+    mc = install_stubs(readings, **stub_options)
+    if home_mm is not None:
+        mc.nvm[0] = 0xA5
+        mc.nvm[1:5] = struct.pack("<f", home_mm)
     CLOCK.t = uptime_s
     del SENSOR_INITS[:]
 
     source = open(path).read()
-    source = source.replace("\nrun()\n", "\n").replace("\nmain()\n", "\n")
+    # main() is code.py from 2026-12-19 on; the others are older versions.
+    for start in ("\nmain()\n", START, "\nrun()\n"):
+        source = source.replace(start, "\n")
     ns = {"__name__": "code"}
     exec(compile(source, path, "exec"), ns)
     ns["LOG_TO_FILE"] = False  # don't write log.txt on a dev machine
+    if "init_sensor" in ns:
+        # From 2026-12-19 main() sets up the sensor before run(); do it
+        # here so checks that call run() directly still work.
+        ns["init_sensor"]()
     return ns
 
 
@@ -352,14 +400,15 @@ def check_log_rotates(path):
         new, old = os.path.join(folder, "log.txt"), os.path.join(folder, "log-old.txt")
         limit = 1000
         ns.update(DEBUG=False, LOG_TO_FILE=True, LOG_PATH=new, LOG_OLD_PATH=old,
-                  LOG_MAX_BYTES=limit)
+                  LOG_MAX_BYTES=limit, LOG_WAITING_MAX_BYTES=100)
         for i in range(500):  # enough to rotate several times
             ns["debug"]("line {}".format(i))
+        ns["save_log"]()
         assert os.path.exists(old), "never rotated; log.txt is {} bytes".format(os.path.getsize(new))
         lines = []
         for name in (old, new):
             if os.path.exists(name):  # absent just after a rotation
-                assert os.path.getsize(name) < limit + 50, "{} is too big".format(name)
+                assert os.path.getsize(name) < limit + 150, "{} is too big".format(name)
                 with open(name) as f:
                     lines += [int(line.split()[-1]) for line in f]
         assert lines == list(range(lines[0], 500)), "lines lost or out of order"
@@ -398,10 +447,175 @@ def check_idle_sleep_survives_long_uptime(path):
         raise AssertionError("the board would stop with: {}".format(e))
 
 
+BLUE, RED, OFF = (0, 0, 255), (255, 0, 0), (0, 0, 0)
+
+
+def press_button(path, readings, presses, home_mm=HOME_MM, **stub_options):
+    """Replay with button presses. Returns the log and the saved distance."""
+    CLOCK.t = 0.0
+    ns = load(path, list(readings), home_mm, presses=presses, **stub_options)
+    log = []
+    ns["debug"] = log.append
+    try:
+        ns["run"]()
+    except StopSim:
+        pass
+    return log, ns["load_home_distance"]()
+
+
+def first_shown(color, after=0.0):
+    return next((t for t, c in COLOR_LOG if c == color and t >= after), None)
+
+
+def check_press_lights_blue_right_away(path):
+    """Any press shows blue within a quarter second, even while asleep, and
+    letting go early goes dark with nothing changed."""
+    arrival = [None] * 4 + [2400, 2000, 1700, 1500] + [1300] * 60
+    for label, readings, at, works in (
+            ("parked", [1300] * 60, 10.3, True),
+            ("empty bay", [None] * 60, 10.3, True),
+            ("parked, no wake on press", [1300] * 60, 10.3, False),
+            ("stop light on", arrival, 7.6, True),
+            ("leaving", [1300] * 4 + [2000] * 60, 10.3, True),
+            ("confirming a departure", [1300] * 4 + [2000] * 60, 4.7, True)):
+        _, home = press_button(path, readings, [(at, at + 0.35)], pin_alarm_works=works)
+        lit = first_shown(BLUE, at)
+        assert lit is not None and lit - at <= 0.25, (
+            "{}: pressed at {}, blue at {}".format(label, at, lit))
+        after = [c for t, c in COLOR_LOG if t > lit]
+        assert after and after[0] == OFF, "{}: stayed lit after a tap".format(label)
+        assert home == HOME_MM, "{}: a tap changed the distance".format(label)
+
+
+CAL_GREEN = (0, 255, 0)
+
+
+def check_hold_until_green_saves(path):
+    """Holding shows steady blue until the green blinks, within 3 seconds,
+    and holding on past them doesn't start over."""
+    for held_s in (3.0, 9.0):
+        log, home = press_button(path, [1300] * 5 + [1200] * 80, [(5.3, 5.3 + held_s)])
+        assert home == 1200.0, "held {} s: saved {}".format(held_s, home)
+        lit, green = first_shown(BLUE, 5.3), first_shown(CAL_GREEN, 5.3)
+        assert green is not None and green - lit <= 3, "green at {}".format(green)
+        assert {c for t, c in COLOR_LOG if lit <= t < green} == {BLUE}, "blue wasn't steady"
+        greens = [c for _, c in COLOR_LOG if c == CAL_GREEN]
+        assert len(greens) == 3, "{} green blinks".format(len(greens))
+        assert sum("sampling" in line for line in log) == 1, "measured more than once"
+        assert COLOR_LOG[-1][1] == OFF, "LED still lit afterward"
+
+
+def check_letting_go_early_changes_nothing(path):
+    """Letting go at any point before the blinks, measuring included, goes
+    dark and keeps the old distance."""
+    for held_s in (0.2, 0.7, 1.2, 1.6):
+        _, home = press_button(path, [1300] * 5 + [1200] * 80, [(5.3, 5.3 + held_s)])
+        assert home == HOME_MM, "held {} s: saved {}".format(held_s, home)
+        dark = first_shown(OFF, first_shown(BLUE, 5.3))
+        assert dark is not None and dark - (5.3 + held_s) <= 0.25, (
+            "held {} s: dark at {}".format(held_s, dark))
+        assert {c for t, c in COLOR_LOG if t >= 5.3} == {BLUE, OFF}, "blinked a result"
+
+
+def check_bad_readings_keep_old_distance(path):
+    """Something right at the sensor (27 mm, as in log-20260817.txt), or
+    nothing in range, blinks red three times and saves nothing."""
+    for label, bad in (("too close", 27), ("no target", None)):
+        _, home = press_button(path, [1300] * 5 + [bad] * 21 + [1300] * 30, [(5.3, 8.6)])
+        assert home == HOME_MM, "{}: saved {}".format(label, home)
+        blinks = [c for _, c in COLOR_LOG if c == RED]
+        assert len(blinks) == 3, "{}: {} red blinks".format(label, len(blinks))
+
+
+def check_never_set_blinks_blue(path):
+    """With no distance saved, a short blue blink every few seconds, and
+    setting works from there."""
+    _, home = press_button(path, [1200] * 60, [(20.3, 23.6)], home_mm=None)
+    before = [t for t, c in COLOR_LOG if c == BLUE and t < 20]
+    assert 4 <= len(before) <= 12, "{} blinks in 20 seconds".format(len(before))
+    assert home == 1200.0, "saved {}".format(home)
+
+
+def log_to_folder(path, folder, readings, **options):
+    """Run with a real log file. Returns the module, when each write
+    happened, and the log's text."""
+    ns = load(path, list(readings), **options)
+    log_path, writes = os.path.join(folder, "log.txt"), []
+
+    def counting_open(name, mode="r"):
+        if "a" in mode or "w" in mode:
+            writes.append(CLOCK.t)
+        return open(name, mode)
+
+    ns.update(DEBUG=False, LOG_TO_FILE=True, LOG_PATH=log_path,
+              LOG_OLD_PATH=os.path.join(folder, "old.txt"), open=counting_open)
+    try:
+        ns["run"]()
+    except (StopSim, Restarted):
+        pass
+    return ns, writes, open(log_path).read()
+
+
+def check_log_waits_for_quiet(path):
+    """An arrival is saved in one go once the car's been still for a while,
+    and moving around in front of Parker doesn't cause writes."""
+    arrival = [None] * 4 + [2400, 2000, 1700, 1500] + [1300] * 100
+    with tempfile.TemporaryDirectory() as folder:
+        _, writes, text = log_to_folder(path, folder, arrival)
+        assert len(writes) == 2, "{} writes: startup and one more expected".format(len(writes))
+        assert "-> APPROACHING" in text and "-> PARKED_IDLE" in text, "arrival not saved"
+        times = [float(line.split()[0]) for line in text.splitlines()]
+        assert times == sorted(times), "lines out of order"
+        assert writes[1] - times[-1] >= 25, "wrote {:.0f} s after the last line".format(
+            writes[1] - times[-1])
+    with tempfile.TemporaryDirectory() as folder:
+        # someone handling a Parker with nothing else in view
+        _, writes, _ = log_to_folder(path, folder, [None, 3900] * 40, home_mm=1300.0)
+        assert len(writes) == 1, "{} writes while being handled".format(len(writes))
+
+
+def check_log_saved_when_stopping(path):
+    """Ctrl-C, an error, or the scheduled restart loses nothing."""
+    source = open(path).read()
+    has_main = "\ndef main():" in source  # code.py from 2026-12-19 on
+    assert has_main or START in source, "code.py doesn't save the log when it stops"
+
+    def stop_with(ns, exc):
+        def stopping():
+            ns["debug"]("last words")
+            raise exc
+        ns["run"] = stopping
+        try:
+            if has_main:
+                ns["main"]()
+            else:
+                exec(START, ns)
+        except (KeyboardInterrupt, StopSim):
+            pass
+        return open(ns["LOG_PATH"]).read()
+
+    with tempfile.TemporaryDirectory() as folder:
+        ns, _, _ = log_to_folder(path, folder, [1300] * 5)
+        assert "last words" in stop_with(ns, KeyboardInterrupt()), "lost on Ctrl-C"
+    if has_main:
+        # An error: logged with its traceback, then a reset.
+        with tempfile.TemporaryDirectory() as folder:
+            ns, _, _ = log_to_folder(path, folder, [1300] * 5)
+            text = stop_with(ns, OSError(5))
+            assert "last words" in text and "FATAL:" in text, "error not logged"
+    with tempfile.TemporaryDirectory() as folder:
+        _, _, text = log_to_folder(path, folder, [1300] * 50, uptime_s=5 * DAY_S)
+        assert "restarting to reset the clock" in text, "lost on the scheduled restart"
+
+
 CHECKS = [check_stalled_too_close_stays_dark, check_moving_closer_blinks_again,
           check_parked_car_logs_sparingly, check_log_rotates,
           check_restarts_when_quiet, check_no_restart_mid_arrival,
-          check_idle_sleep_survives_long_uptime]
+          check_idle_sleep_survives_long_uptime,
+          check_press_lights_blue_right_away, check_hold_until_green_saves,
+          check_letting_go_early_changes_nothing, check_bad_readings_keep_old_distance,
+          check_never_set_blinks_blue, check_log_waits_for_quiet,
+          check_log_saved_when_stopping]
 
 
 def main(paths):
