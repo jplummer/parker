@@ -120,7 +120,7 @@ digraph parker_state_machine {
     // sample of the day.
     EMPTY_IDLE  -> SettingDistance [style=dashed, label="button held >= CAL_HOLD_S"];
     SettingDistance -> PARKED_IDLE [style=dashed, color="#2266bb", fontcolor="#2266bb",
-                                    label="at least CAL_MIN_VALID of\nCAL_SAMPLES valid - median saved,\n3 green blinks"];
+                                    label="at least CAL_MIN_VALID of\nCAL_SAMPLES valid and not too close -\nmedian saved, 3 green blinks"];
     SettingDistance -> EMPTY_IDLE  [style=dashed, color="#2266bb", fontcolor="#2266bb",
-                                    label="too few valid readings -\nunchanged, 3 red blinks"];
+                                    label="too few valid readings or too close -\nunchanged, 3 red blinks;\nor let go early -\nunchanged, dark"];
 }

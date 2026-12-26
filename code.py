@@ -102,6 +102,11 @@
 # Needs these libraries in CIRCUITPY/lib:
 #   adafruit_vl53l1x.mpy
 #   neopixel.mpy
+#
+# 2026-12-26: setting the distance shows blue from the moment the button
+# is pressed until it's done: hold until it blinks. The button now wakes
+# light sleep. NOT YET TESTED on hardware.
+# See design doc "Calibration".
 
 import os
 import struct
@@ -204,7 +209,19 @@ DOOR_OPEN_DELTA_MM = 300
 SETTLE_DEBOUNCE_S = 1.5  # must hold inside tolerance this long to call it CORRECT
 DEPART_DEBOUNCE_S = 1.0  # must hold outside approach zone this long to call it EMPTY
 PARKED_EXIT_DEBOUNCE_S = 2.0  # must hold out of tolerance this long before leaving PARKED_IDLE
-CAL_HOLD_S = 2.0  # button hold time to trigger calibration
+
+# Setting the distance, reworked 2026-12-26: hold until it blinks. It used
+# to take a 2 s hold and another 2 s of measuring with nothing on the LED
+# until the very end. Now the LED is blue from the press until the result,
+# and letting go before that changes nothing. See design doc "Calibration".
+CAL_HOLD_S = 0.5  # before measuring starts, so a bump doesn't count
+# Closer than any car would park, so it must be a hand or a cable. A 27 mm
+# reading in log-20260817.txt came from a press nobody meant to make.
+# Starting guess.
+CAL_MIN_HOME_MM = 100
+BUTTON_DEBOUNCE_S = 0.03  # contacts bounce, so check a change twice this far apart
+UNSET_BLINK_S = 0.1  # with no distance saved, blink blue this long...
+UNSET_BLINK_GAP_S = 3.0  # ...this often, so Parker doesn't look dead
 
 # Calibration sampling, new 2026-08-26. Home used to be a single reading,
 # which makes the one number the whole device is built around exactly as
@@ -273,7 +290,7 @@ NEAR_MARGIN_MM = 750
 # 2026-12-26 - see design doc "Long uptime".
 RESTART_AFTER_S = 4 * 24 * 60 * 60
 
-BLINK_TICK_S = 0.02  # how finely blink timing is checked between sensor reads
+BLINK_TICK_S = 0.02  # how finely blink timing and the button are checked between sensor reads
 TOO_CLOSE_BLINK_PERIOD_S = 0.5  # full on/off cycle for "you've gone too far"
 
 # VL53L1X distance_mode: 1 = short (<=136cm), 2 = long (<=360cm).
@@ -287,18 +304,21 @@ BRIGHTNESS = 0.2
 COLOR_OFF = (0, 0, 0)
 COLOR_APPROACH = (0, 200, 0)  # green: "I see you" - detected, still far (APPROACHING)
 COLOR_GETTING_CLOSE = (255, 170, 0)  # yellow: "you're getting close" (GETTING_CLOSE)
-COLOR_CORRECT = (255, 20, 0)  # red: "stop here" - the correct spot, steady.
+COLOR_CORRECT = (255, 0, 0)  # red: "stop here" - the correct spot, steady.
+# Every red is the same pure red since 2026-12-26; this and TOO_CLOSE were
+# slightly orange, (255, 20, 0), for no recorded reason.
 # Also shown live, steady, the instant any approach-family state's
 # current reading lands in tolerance - not gated behind SETTLE_DEBOUNCE_S,
 # which only gates the *formal* CORRECT state (its hold, its logging,
 # its power posture). See design doc Transitions, 2026-08-12.
-COLOR_TOO_CLOSE = (255, 20, 0)  # red: "you've gone too far" - same hue as
+COLOR_TOO_CLOSE = (255, 0, 0)  # red: "you've gone too far" - same hue as
 # COLOR_CORRECT on purpose; blink pattern is what distinguishes them, not hue.
 COLOR_CAL_OK = (0, 255, 0)
-COLOR_CAL_FAIL = (255, 0, 0)
+COLOR_SETTING = (0, 0, 255)  # blue: setting the distance, or it's never been set
+COLOR_CAL_FAIL = (255, 0, 0)  # three blinks, then stops; "too far" keeps going
 # Blue is otherwise unused now that the live scheme has moved off it
-# (was APPROACHING's color pre-2026-08-12) - free to repurpose as a
-# diagnostic-only signal, distinct from every live/calibration color.
+# (was APPROACHING's color pre-2026-08-12). Shared with COLOR_SETTING
+# since 2026-12-26: this one is five quick blinks, only at startup.
 COLOR_LOG_FAIL = (0, 0, 255)
 
 # Debug prints. Flip to False once things are working - printing over USB
@@ -322,15 +342,32 @@ LOG_PATH = "/log.txt"
 LOG_OLD_PATH = "/log-old.txt"
 LOG_MAX_BYTES = 300 * 1024
 
+# Lines wait in memory and are saved together once things go quiet, new
+# 2026-12-26. Every write to the drive erases and rewrites whole 4 KB
+# blocks, and one of those holds the directory for every file. Losing
+# power in the middle of that can destroy any of them; it's the likely
+# reason code.py came back from the garage with its last 1 KB blank.
+# Someone unplugging Parker sets off readings, and each used to be a write.
+# Now they put writing off instead. See design doc "On-board logging".
+LOG_QUIET_S = 30  # save once this long has passed with nothing new to log
+LOG_WAITING_MAX_BYTES = 4096  # ...or when this much is waiting, quiet or not
+
+_log_waiting = []
+_log_waiting_bytes = 0
+_log_last_added = 0.0
 
 _log_write_ok = None  # None = untested this boot; True/False after the first attempt
 
 
-def write_log_line(msg):
-    """Add a line to the log, then rotate if it's full. Raises OSError if
+def log_line(msg):
+    return "{:.1f} {}\n".format(time.monotonic(), msg)
+
+
+def write_log(text):
+    """Add text to the log, then rotate if it's full. Raises OSError if
     the drive can't be written."""
     with open(LOG_PATH, "a") as f:
-        f.write("{:.1f} {}\n".format(time.monotonic(), msg))
+        f.write(text)
         size = f.tell()
     if size >= LOG_MAX_BYTES:
         try:
@@ -356,23 +393,45 @@ def check_log_write():
     if _log_write_ok is not None:
         return _log_write_ok
     try:
-        write_log_line("log write access confirmed")
+        write_log(log_line("log write access confirmed"))
         _log_write_ok = True
     except OSError:
         _log_write_ok = False
     return _log_write_ok
 
 
+def save_log():
+    """Write the waiting lines to the drive."""
+    global _log_waiting_bytes
+    if not _log_waiting:
+        return
+    text = "".join(_log_waiting)
+    del _log_waiting[:]
+    _log_waiting_bytes = 0
+    try:
+        write_log(text)
+    except OSError:
+        pass  # shouldn't happen once check_log_write() has confirmed
+        # access, but stay defensive rather than ever raising out of
+        # a debug() call and taking down the state machine over logging.
+
+
+def save_log_if_quiet():
+    if _log_waiting and time.monotonic() - _log_last_added >= LOG_QUIET_S:
+        save_log()
+
+
 def debug(msg):
+    global _log_waiting_bytes, _log_last_added
     if DEBUG:
         print(msg)
     if LOG_TO_FILE and check_log_write():
-        try:
-            write_log_line(msg)
-        except OSError:
-            pass  # shouldn't happen once check_log_write() has confirmed
-            # access, but stay defensive rather than ever raising out of
-            # a debug() call and taking down the state machine over logging.
+        line = log_line(msg)
+        _log_waiting.append(line)
+        _log_waiting_bytes += len(line)
+        _log_last_added = time.monotonic()
+        if _log_waiting_bytes >= LOG_WAITING_MAX_BYTES:
+            save_log()
 
 
 # Per-reading log throttling for the slow, potentially long-lived states
@@ -482,12 +541,39 @@ pixel = neopixel.NeoPixel(board.NEOPIXEL, 1, brightness=BRIGHTNESS)
 # GPIO0 / "BOOT" button. Adafruit's product notes describe this pin as usable
 # for user input after boot, in addition to its bootloader-select role.
 # board.BUTTON confirmed correct via REPL (import board; print(dir(board))).
-button = digitalio.DigitalInOut(board.BUTTON)
-button.switch_to_input(pull=digitalio.Pull.UP)  # assumed active-low
+def make_button():
+    new_button = digitalio.DigitalInOut(board.BUTTON)
+    new_button.switch_to_input(pull=digitalio.Pull.UP)  # assumed active-low
+    return new_button
+
+
+button = make_button()  # light_sleep() replaces this every time it sleeps
 
 
 def button_pressed():
     return not button.value
+
+
+def button_released():
+    """True once the button is really up, not just bouncing."""
+    if button_pressed():
+        return False
+    time.sleep(BUTTON_DEBOUNCE_S)
+    return not button_pressed()
+
+
+def wait_for_release():
+    while not button_released():
+        time.sleep(BLINK_TICK_S)
+
+
+def wait(seconds):
+    """Sleep, but return early if the button is pressed. Counts ticks
+    instead of watching the clock, which is too coarse after weeks up."""
+    for _ in range(round(seconds / BLINK_TICK_S)):
+        if button_pressed():
+            return
+        time.sleep(BLINK_TICK_S)
 
 
 def show_color(rgb):
@@ -517,16 +603,32 @@ def read_distance_mm():
 def light_sleep(seconds):
     """Pause execution without losing RAM state. Cheaper than staying fully
     awake, much cheaper to resume than deep sleep. See design doc for why
-    deep sleep is wrong for a once-a-second poll cadence."""
+    deep sleep is wrong for a once-a-second poll cadence.
+
+    A button press ends the sleep early. CircuitPython won't make a
+    PinAlarm for a pin that's in use, and it resets the pin after every
+    sleep, so the button is released first and set up again afterward."""
+    global button
+    save_log_if_quiet()  # only the dark, idle states sleep this way
+    slept = False
+    button.deinit()
     try:
         time_alarm = alarm.time.TimeAlarm(monotonic_time=time.monotonic() + seconds)
+        press_alarm = alarm.pin.PinAlarm(board.BUTTON, value=False, pull=True)
+        # A coarse clock can also round the wake time down to right now.
+        if time_alarm.monotonic_time > time.monotonic():
+            alarm.light_sleep_until_alarms(time_alarm, press_alarm)
+            slept = True
     except ValueError:
         # "Time is in the past": the clock is too coarse to add a second to,
         # after 48 days up. restart_if_due() should prevent that, but an
-        # error here would stop Parker until someone unplugged it.
-        time.sleep(seconds)
-        return
-    alarm.light_sleep_until_alarms(time_alarm)
+        # error here would stop Parker until someone unplugged it. Also
+        # covers a board that won't wake on this pin.
+        pass
+    finally:
+        button = make_button()
+    if not slept:
+        wait(seconds)  # uses more power, but still notices the button
 
 
 def restart_if_due():
@@ -536,20 +638,29 @@ def restart_if_due():
     uptime_s = time.monotonic()
     if uptime_s >= RESTART_AFTER_S:
         debug("restarting to reset the clock, up {:.1f} days".format(uptime_s / 86400))
+        save_log()
         microcontroller.reset()
 
 
 # ---------------------------------------------------------------------------
 # Calibration
 # ---------------------------------------------------------------------------
-def measure_home_mm():
-    """Take a short burst of readings and return their median, or None if
-    too few were valid to trust. Logs the raw samples either way - see
-    CAL_SAMPLES above for why the single-reading version wasn't enough."""
+def sample_while_held():
+    """Take a short burst of readings, or return None if the button is let
+    go before they're all in."""
     samples = []
     for _ in range(CAL_SAMPLES):
         samples.append(read_distance_mm())
         time.sleep(CAL_SAMPLE_GAP_S)
+        if button_released():
+            return None
+    return samples
+
+
+def home_from_samples(samples):
+    """Return the median, or None if too few were valid to trust or it's
+    too close to be a car. Logs the raw samples either way - see
+    CAL_SAMPLES above for why the single-reading version wasn't enough."""
     # List comprehensions, not generator expressions - CircuitPython is
     # fine with both, but list comps are the safer bet across builds and
     # this runs at most once per calibration.
@@ -564,37 +675,49 @@ def measure_home_mm():
     median = valid[mid] if len(valid) % 2 else (valid[mid - 1] + valid[mid]) / 2.0
     debug("calibration: {}/{} valid, median={:.1f} spread={:.0f}..{:.0f}".format(
         len(valid), CAL_SAMPLES, median, valid[0], valid[-1]))
+    if median < CAL_MIN_HOME_MM:
+        debug("calibration: {:.0f}mm is too close to be a car, need {}".format(
+            median, CAL_MIN_HOME_MM))
+        return None
     return median
 
 
 def try_calibrate():
     """Call as soon as the button is observed pressed. Blocks until release.
-    Only saves if held past CAL_HOLD_S with a valid target in range."""
+    Blue while it's held, then three green blinks if a distance was saved
+    or three red if not. Letting go before the blinks changes nothing.
+    Returns True only if a distance was saved."""
+    show_color(COLOR_SETTING)  # before the log write, so it's immediate
     debug("button pressed, waiting for {}s hold to calibrate".format(CAL_HOLD_S))
     press_start = time.monotonic()
-    while button_pressed():
-        if time.monotonic() - press_start >= CAL_HOLD_S:
-            debug("hold threshold reached, sampling {} readings".format(CAL_SAMPLES))
-            d = measure_home_mm()
-            calibrated = False
-            if d is not None:
-                save_home_distance(d)
-                debug("calibrated: home_mm={}".format(d))
-                blink(COLOR_CAL_OK, 3)
-                calibrated = True
-            else:
-                debug("calibration failed: too few valid readings - not saved")
-                blink(COLOR_CAL_FAIL, 3)
-            while button_pressed():
-                time.sleep(0.01)
-            # Only report success when a distance was actually saved. A
-            # failed attempt (no target in range) must NOT force a state
-            # change - previously this returned True either way, which
-            # could jump to PARKED_IDLE with no home distance ever set.
-            return calibrated
-        time.sleep(0.01)
-    debug("button released before hold threshold - no calibration")
-    return False  # released before the hold threshold - not a calibration
+    while time.monotonic() - press_start < CAL_HOLD_S:
+        if button_released():
+            show_color(COLOR_OFF)
+            debug("button released before hold threshold - no calibration")
+            return False
+        time.sleep(BLINK_TICK_S)
+
+    debug("hold threshold reached, sampling {} readings".format(CAL_SAMPLES))
+    samples = sample_while_held()
+    if samples is None:
+        show_color(COLOR_OFF)
+        debug("button released while measuring - no calibration")
+        return False
+    d = home_from_samples(samples)
+    # Only report success when a distance was actually saved. A
+    # failed attempt (no target in range) must NOT force a state
+    # change - previously this returned True either way, which
+    # could jump to PARKED_IDLE with no home distance ever set.
+    if d is None:
+        debug("calibration failed - not saved")
+        blink(COLOR_CAL_FAIL, 3)
+        wait_for_release()
+        return False
+    save_home_distance(d)
+    debug("calibrated: home_mm={}".format(d))
+    blink(COLOR_CAL_OK, 3)
+    wait_for_release()  # or this press would start over
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -802,7 +925,10 @@ def run():
         if state == STATE_EMPTY_IDLE:
             if home_mm is None:
                 # Nothing to compare against yet - just wait for calibration.
-                light_sleep(IDLE_POLL_S)
+                show_color(COLOR_SETTING)
+                wait(UNSET_BLINK_S)
+                show_color(COLOR_OFF)
+                light_sleep(UNSET_BLINK_GAP_S)
                 continue
             d = read_distance_mm()
             log_reading("EMPTY_IDLE", d)
@@ -889,7 +1015,10 @@ def run():
                 leave_start = time.monotonic()
                 still_out = True
                 while time.monotonic() - leave_start < PARKED_EXIT_DEBOUNCE_S:
-                    time.sleep(IDLE_POLL_S)
+                    wait(IDLE_POLL_S)
+                    if button_pressed():
+                        still_out = False  # undecided; the button comes first
+                        break
                     d = read_distance_mm()
                     debug("PARKED_IDLE confirm d={}".format(d))
                     if in_tolerance(d, home_mm):
@@ -980,7 +1109,7 @@ def run():
                     debug("-> PARKED_WRONG (stalled short of home, dark)")
                     break
                 show_color(COLOR_CORRECT if in_stop_zone(d, home_mm) else COLOR_APPROACH)
-                time.sleep(ACTIVE_POLL_S)
+                wait(ACTIVE_POLL_S)
 
         elif state == STATE_GETTING_CLOSE:
             # Yellow: "you're getting close." Near phase of the four-color
@@ -1046,7 +1175,7 @@ def run():
                     debug("-> PARKED_WRONG (stalled getting close, dark)")
                     break
                 show_color(COLOR_CORRECT if in_stop_zone(d, home_mm) else COLOR_GETTING_CLOSE)
-                time.sleep(ACTIVE_POLL_S)
+                wait(ACTIVE_POLL_S)
 
         elif state == STATE_CORRECT:
             # Show red ("stop here") for CORRECT_HOLD_S so the driver has
@@ -1085,7 +1214,7 @@ def run():
                             next_state = STATE_LEAVING
                             debug("-> LEAVING (left tolerance during acknowledgment)")
                         break
-                time.sleep(IDLE_POLL_S)
+                wait(IDLE_POLL_S)
             show_color(COLOR_OFF)
             state = next_state
             if next_state == STATE_PARKED_IDLE:
@@ -1288,7 +1417,10 @@ def run():
                 else:
                     settle_start = None
                     depart_start = None  # car paused or crept back in, reset
-                time.sleep(IDLE_POLL_S)
+                wait(IDLE_POLL_S)
 
 
-run()
+try:
+    run()
+finally:
+    save_log()  # Ctrl-C over USB, or an error: keep what led up to it
