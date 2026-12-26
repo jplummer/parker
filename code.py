@@ -116,8 +116,7 @@
 # is written to log.txt and followed by a reset; and a hardware
 # watchdog resets the board if the loop ever stops feeding it for
 # WATCHDOG_TIMEOUT_S. A periodic "health" line logs uptime, free memory
-# and sensor-fault counts, and log.txt now rotates before it can fill
-# the drive. NOT YET TESTED on hardware. See design doc "Open,
+# and sensor-fault counts. NOT YET TESTED on hardware. See design doc "Open,
 # unconfirmed - 2026-08-05 - stuck-green after re-taping", which first
 # suspected the data_ready loop.
 #
@@ -297,6 +296,15 @@ ACTIVE_POLL_S = 0.15  # how often we sample while actively tracking a car
 # to ~300mm. Still > TOLERANCE_MM (200). Starting guess - see design doc
 # Transitions and Distance parameters, 2026-08-15.
 NEAR_MARGIN_MM = 750
+
+# Restart once Parker has been up this long, the next time nothing is
+# happening. time.monotonic() gets coarser the longer the board stays on:
+# 0.25 s steps after 6 days, which upsets the 0.15 s polling and the red
+# blink, and 2 s steps after 48 days, too coarse for a 1 s sleep. Only a
+# restart sets the clock back to zero. Calibration survives it. Added
+# 2026-12-26 - see design doc "Long uptime".
+RESTART_AFTER_S = 4 * 24 * 60 * 60
+
 BLINK_TICK_S = 0.02  # how finely blink timing is checked between sensor reads
 TOO_CLOSE_BLINK_PERIOD_S = 0.5  # full on/off cycle for "you've gone too far"
 
@@ -339,20 +347,15 @@ DEBUG = True
 # happens to still be computer-writable when this runs (boot.py's button
 # check went the other way, or boot.py is missing), the write just fails
 # silently - the state machine itself never depends on logging succeeding.
-# Fine for one evening's worth of testing; leaving this on indefinitely
-# would grow log.txt without bound and add unnecessary flash wear.
+#
+# When LOG_PATH reaches LOG_MAX_BYTES it becomes LOG_OLD_PATH, replacing
+# the previous one, and a new log starts. Added 2026-12-26, after a log
+# filled the ~940 KB drive in nine days: logging stopped, and there was
+# no room to copy new code on. Two full logs still leave about 200 KB.
 LOG_TO_FILE = True
 LOG_PATH = "/log.txt"
-
-# Log rotation, new 2026-12-19. log-20260824.txt grew to about 650KB in
-# a week. CIRCUITPY on this 4MB board has roughly 1MB in all, so a log
-# left alone for a couple of weeks fills the drive, every write after
-# that fails silently, and the run that finally catches a hang has no
-# record of it. Once log.txt passes LOG_MAX_BYTES it is renamed to
-# LOG_PREV_PATH (replacing any older one) and a fresh log.txt starts.
-# Worst case on the drive is about twice LOG_MAX_BYTES.
-LOG_MAX_BYTES = 250000
-LOG_PREV_PATH = "/log-prev.txt"
+LOG_OLD_PATH = "/log-old.txt"
+LOG_MAX_BYTES = 300 * 1024
 
 # Sensor fault handling, new 2026-12-19. See the 2026-12-19 note at the
 # top of this file. SENSOR_POLL_LIMIT counts polls of data_ready rather
@@ -386,6 +389,20 @@ HEALTH_LOG_INTERVAL_S = 600  # how often the "health:" line is written
 _log_write_ok = None  # None = untested this boot; True/False after the first attempt
 
 
+def write_log_line(msg):
+    """Add a line to the log, then rotate if it's full. Raises OSError if
+    the drive can't be written."""
+    with open(LOG_PATH, "a") as f:
+        f.write("{:.1f} {}\n".format(time.monotonic(), msg))
+        size = f.tell()
+    if size >= LOG_MAX_BYTES:
+        try:
+            os.remove(LOG_OLD_PATH)  # rename won't replace an existing file
+        except OSError:
+            pass  # no old log yet
+        os.rename(LOG_PATH, LOG_OLD_PATH)
+
+
 def check_log_write():
     """Test file-write access once per boot and cache the result, instead of
     letting every debug() call attempt (and possibly silently fail) its own
@@ -402,8 +419,7 @@ def check_log_write():
     if _log_write_ok is not None:
         return _log_write_ok
     try:
-        with open(LOG_PATH, "a") as f:
-            f.write("{:.1f} log write access confirmed\n".format(time.monotonic()))
+        write_log_line("log write access confirmed")
         _log_write_ok = True
     except OSError:
         _log_write_ok = False
@@ -415,8 +431,7 @@ def debug(msg):
         print(msg)
     if LOG_TO_FILE and check_log_write():
         try:
-            with open(LOG_PATH, "a") as f:
-                f.write("{:.1f} {}\n".format(time.monotonic(), msg))
+            write_log_line(msg)
         except OSError:
             pass  # shouldn't happen once check_log_write() has confirmed
             # access, but stay defensive rather than ever raising out of
@@ -434,7 +449,9 @@ def debug(msg):
 # throttles by *value*, not just by clock: any real change in the
 # reading - which is exactly what an oscillation or noise event looks
 # like - still logs immediately, so nothing interesting gets lost.
-READING_LOG_INTERVAL_S = 30  # log an unchanged idle reading at least this often
+# Raised from 30 s to 10 minutes, 2026-12-26: these lines were about 90%
+# of a log that filled the drive in nine days.
+READING_LOG_INTERVAL_S = 600  # log an unchanged idle reading at least this often
 READING_LOG_DELTA_MM = 20  # ...or immediately, if it moved at least this much
 
 _last_logged_reading = "unset"  # sentinel, distinct from a real None reading
@@ -666,8 +683,25 @@ def light_sleep(seconds):
     """Pause execution without losing RAM state. Cheaper than staying fully
     awake, much cheaper to resume than deep sleep. See design doc for why
     deep sleep is wrong for a once-a-second poll cadence."""
-    time_alarm = alarm.time.TimeAlarm(monotonic_time=time.monotonic() + seconds)
+    try:
+        time_alarm = alarm.time.TimeAlarm(monotonic_time=time.monotonic() + seconds)
+    except ValueError:
+        # "Time is in the past": the clock is too coarse to add a second to,
+        # after 48 days up. restart_if_due() should prevent that, but an
+        # error here would stop Parker until someone unplugged it.
+        time.sleep(seconds)
+        return
     alarm.light_sleep_until_alarms(time_alarm)
+
+
+def restart_if_due():
+    """Restart the board if it's been up for RESTART_AFTER_S. Call only
+    when nothing is happening: bay empty, or a car sitting still. On the
+    way back up, classify_boot_state() works out which of those it is."""
+    uptime_s = time.monotonic()
+    if uptime_s >= RESTART_AFTER_S:
+        debug("restarting to reset the clock, up {:.1f} days".format(uptime_s / 86400))
+        microcontroller.reset()
 
 
 # ---------------------------------------------------------------------------
@@ -731,30 +765,9 @@ def try_calibrate():
 
 
 # ---------------------------------------------------------------------------
-# Health logging and log rotation, new 2026-12-19
+# Health logging, new 2026-12-19
 # ---------------------------------------------------------------------------
 _last_health_time = None
-
-
-def rotate_log_if_big():
-    """Keep log.txt from filling CIRCUITPY - see LOG_MAX_BYTES."""
-    if not (LOG_TO_FILE and check_log_write()):
-        return
-    try:
-        size = os.stat(LOG_PATH)[6]
-    except OSError:
-        return
-    if size < LOG_MAX_BYTES:
-        return
-    try:
-        try:
-            os.remove(LOG_PREV_PATH)
-        except OSError:
-            pass  # no older log to replace
-        os.rename(LOG_PATH, LOG_PREV_PATH)
-        debug("log rotated: previous {} bytes moved to {}".format(size, LOG_PREV_PATH))
-    except OSError as e:
-        debug("log rotation failed: {!r}".format(e))
 
 
 def log_health(state, force=False):
@@ -775,7 +788,6 @@ def log_health(state, force=False):
           "sensor_errors={} sensor_recoveries={}".format(
               now, state, mem_free, _sensor_timeouts, _sensor_errors,
               _sensor_recoveries))
-    rotate_log_if_big()
 
 
 # ---------------------------------------------------------------------------
@@ -1051,12 +1063,14 @@ def run():
                 # changed empty-bay view (e.g. the door opening or closing)
                 # gets picked up rather than sticking to a stale value.
                 background_mm = d
+                restart_if_due()
                 light_sleep(IDLE_POLL_S)
 
         elif state == STATE_PARKED_IDLE:
             d = read_distance_mm()
             log_reading("PARKED_IDLE", d)
             if in_tolerance(d, home_mm):
+                restart_if_due()
                 light_sleep(IDLE_POLL_S)
             else:
                 # A single out-of-tolerance reading isn't enough to call
@@ -1384,7 +1398,11 @@ def run():
                         state = STATE_CORRECT
                         debug("-> CORRECT (from PARKED_WRONG)")
                         break
-                elif too_close(d, home_mm):
+                elif too_close(d, home_mm) and abs(d - parked_wrong_entry_mm) >= STALL_DELTA_MM:
+                    # Too close and moved since going dark. Without the
+                    # movement check, something sitting still too close
+                    # restarts the red blink on the very next reading and
+                    # never stays dark. Fixed 2026-12-26.
                     state = STATE_TOO_CLOSE
                     debug("-> TOO_CLOSE (from PARKED_WRONG)")
                     break
@@ -1413,6 +1431,9 @@ def run():
                     break
                 else:
                     settle_start = None
+                    # The light comes back on for about 20 seconds after
+                    # this one, until the car stalls out as wrong again.
+                    restart_if_due()
                 light_sleep(IDLE_POLL_S)
 
         elif state == STATE_LEAVING:
