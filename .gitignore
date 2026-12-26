@@ -34,3 +34,6 @@ settings.toml
 
 # Bambu Studio print files, kept locally
 hardware/enclosure/printme/
+
+# Code and logs update_parker.py copies off a Parker before updating it
+backup/

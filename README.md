@@ -35,6 +35,7 @@ To build another one, see [`hardware/BOM.md`](hardware/BOM.md) for the parts lis
 - `bench_test.py` — minimal hardware smoke test. Confirms the sensor answers over the STEMMA QT bus and prints distance readings, with no state machine logic. Run this before `code.py` on any new board to isolate hardware problems from logic problems.
 - `replay_test.py` — replays recorded arrivals through `code.py` on a computer, no board needed. Exits with an error if a check fails.
 - `update_parker.py` — puts this folder's code on a Parker that's already set up. See "Updating a Parker" below.
+- `logs/` — logs pulled off Parker that the design doc, the code, or a replay test relies on as evidence, named by date. Times are seconds since startup. Routine logs stay in `backup/`, which git ignores.
 - `hardware/` — bill of materials and the printable enclosure (parametric CadQuery source, STEP, and STL).
 - `.gitignore` — excludes firmware binaries, compiled libraries, `settings.toml`, and the usual OS/editor cruft.
 
