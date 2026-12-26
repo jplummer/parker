@@ -103,6 +103,7 @@
 #   adafruit_vl53l1x.mpy
 #   neopixel.mpy
 
+import os
 import struct
 import time
 
@@ -302,13 +303,32 @@ DEBUG = True
 # happens to still be computer-writable when this runs (boot.py's button
 # check went the other way, or boot.py is missing), the write just fails
 # silently - the state machine itself never depends on logging succeeding.
-# Fine for one evening's worth of testing; leaving this on indefinitely
-# would grow log.txt without bound and add unnecessary flash wear.
+#
+# When LOG_PATH reaches LOG_MAX_BYTES it becomes LOG_OLD_PATH, replacing
+# the previous one, and a new log starts. Added 2026-12-26, after a log
+# filled the ~940 KB drive in nine days: logging stopped, and there was
+# no room to copy new code on. Two full logs still leave about 200 KB.
 LOG_TO_FILE = True
 LOG_PATH = "/log.txt"
+LOG_OLD_PATH = "/log-old.txt"
+LOG_MAX_BYTES = 300 * 1024
 
 
 _log_write_ok = None  # None = untested this boot; True/False after the first attempt
+
+
+def write_log_line(msg):
+    """Add a line to the log, then rotate if it's full. Raises OSError if
+    the drive can't be written."""
+    with open(LOG_PATH, "a") as f:
+        f.write("{:.1f} {}\n".format(time.monotonic(), msg))
+        size = f.tell()
+    if size >= LOG_MAX_BYTES:
+        try:
+            os.remove(LOG_OLD_PATH)  # rename won't replace an existing file
+        except OSError:
+            pass  # no old log yet
+        os.rename(LOG_PATH, LOG_OLD_PATH)
 
 
 def check_log_write():
@@ -327,8 +347,7 @@ def check_log_write():
     if _log_write_ok is not None:
         return _log_write_ok
     try:
-        with open(LOG_PATH, "a") as f:
-            f.write("{:.1f} log write access confirmed\n".format(time.monotonic()))
+        write_log_line("log write access confirmed")
         _log_write_ok = True
     except OSError:
         _log_write_ok = False
@@ -340,8 +359,7 @@ def debug(msg):
         print(msg)
     if LOG_TO_FILE and check_log_write():
         try:
-            with open(LOG_PATH, "a") as f:
-                f.write("{:.1f} {}\n".format(time.monotonic(), msg))
+            write_log_line(msg)
         except OSError:
             pass  # shouldn't happen once check_log_write() has confirmed
             # access, but stay defensive rather than ever raising out of
@@ -359,7 +377,9 @@ def debug(msg):
 # throttles by *value*, not just by clock: any real change in the
 # reading - which is exactly what an oscillation or noise event looks
 # like - still logs immediately, so nothing interesting gets lost.
-READING_LOG_INTERVAL_S = 30  # log an unchanged idle reading at least this often
+# Raised from 30 s to 10 minutes, 2026-12-26: these lines were about 90%
+# of a log that filled the drive in nine days.
+READING_LOG_INTERVAL_S = 600  # log an unchanged idle reading at least this often
 READING_LOG_DELTA_MM = 20  # ...or immediately, if it moved at least this much
 
 _last_logged_reading = "unset"  # sentinel, distinct from a real None reading
@@ -1153,7 +1173,11 @@ def run():
                         state = STATE_CORRECT
                         debug("-> CORRECT (from PARKED_WRONG)")
                         break
-                elif too_close(d, home_mm):
+                elif too_close(d, home_mm) and abs(d - parked_wrong_entry_mm) >= STALL_DELTA_MM:
+                    # Too close and moved since going dark. Without the
+                    # movement check, something sitting still too close
+                    # restarts the red blink on the very next reading and
+                    # never stays dark. Fixed 2026-12-26.
                     state = STATE_TOO_CLOSE
                     debug("-> TOO_CLOSE (from PARKED_WRONG)")
                     break

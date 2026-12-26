@@ -14,8 +14,13 @@ LED never lit. The trace below marked "post-dusk silent park" is that
 real arrival, taken from the log - it is the regression test for that
 bug. Add traces as new failures turn up; a trace is just a list of mm
 readings, or None where the sensor returned nothing.
+
+The traces are printed for a person to read. The CHECKS at the bottom
+pass or fail on their own, and any failure makes the script exit 1.
 """
+import os
 import sys
+import tempfile
 import types
 
 HOME_MM = 1308.0  # what the log's device was calibrated to
@@ -144,7 +149,8 @@ COLOR_NAMES = {
 }
 
 
-def replay(path, readings, home_mm=HOME_MM):
+def load(path, readings, home_mm=HOME_MM):
+    """Load code.py against the stubs without starting it."""
     import struct
 
     for name in ("time", "adafruit_vl53l1x", "board", "neopixel", "digitalio",
@@ -159,7 +165,11 @@ def replay(path, readings, home_mm=HOME_MM):
     ns = {"__name__": "code"}
     exec(compile(source, path, "exec"), ns)
     ns["LOG_TO_FILE"] = False  # don't write log.txt on a dev machine
+    return ns
 
+
+def replay(path, readings, home_mm=HOME_MM):
+    ns = load(path, readings, home_mm)
     log = []
     ns["debug"] = log.append
     try:
@@ -211,12 +221,85 @@ TRACES = [
 ]
 
 
+# Something stops too close and stays there, wobbling by less than
+# STALL_DELTA_MM the way real readings do. Long enough to stall and then
+# sit in PARKED_WRONG for minutes.
+STOPS_TOO_CLOSE = [None] * 4 + [2400, 1900, 1500, 1250, 1000, 800]
+SITS_STILL = [700, 704, 697, 702] * 75
+
+
+def transitions(path, readings):
+    return [line for line in replay(path, list(readings)) if line.startswith("->")]
+
+
+def check_stalled_too_close_stays_dark(path):
+    """Before 2026-12-26, PARKED_WRONG went straight back to TOO_CLOSE
+    while nothing was moving, so the red blink never stopped."""
+    seen = transitions(path, STOPS_TOO_CLOSE + SITS_STILL)
+    assert seen[-1] == "-> PARKED_WRONG (stalled too close, dark)", (
+        "expected to end dark in PARKED_WRONG, ended with: {}".format(seen[-1]))
+    assert seen.count(seen[-1]) == 1, "stalled more than once: {}".format(seen)
+    assert COLOR_LOG[-1][1] == (0, 0, 0), "LED still lit at the end"
+
+
+def check_moving_closer_blinks_again(path):
+    """Staying dark must not swallow a real move while still too close."""
+    seen = transitions(path, STOPS_TOO_CLOSE + SITS_STILL + [600] * 5)
+    assert seen[-2:] == ["-> PARKED_WRONG (stalled too close, dark)",
+                         "-> TOO_CLOSE (from PARKED_WRONG)"], (
+        "expected dark, then blinking again, got: {}".format(seen[-2:]))
+    assert seen.count(seen[-1]) == 1, "woke before anything moved: {}".format(seen)
+
+
+def check_parked_car_logs_sparingly(path):
+    """An hour of nothing happening is a handful of lines, but a real
+    change in distance is still logged right away."""
+    parked = [line for line in replay(path, [1300] * 3600 + [1330])
+              if line.startswith("PARKED_IDLE d=")]
+    assert len(parked) <= 8, "{} lines for one quiet hour".format(len(parked))
+    assert parked[-1] == "PARKED_IDLE d=1330.0", "missed the change: {}".format(parked[-1])
+
+
+def check_log_rotates(path):
+    """A full log becomes the old log, and the newest lines always survive."""
+    ns = load(path, [])
+    with tempfile.TemporaryDirectory() as folder:
+        new, old = os.path.join(folder, "log.txt"), os.path.join(folder, "log-old.txt")
+        limit = 1000
+        ns.update(DEBUG=False, LOG_TO_FILE=True, LOG_PATH=new, LOG_OLD_PATH=old,
+                  LOG_MAX_BYTES=limit)
+        for i in range(500):  # enough to rotate several times
+            ns["debug"]("line {}".format(i))
+        assert os.path.exists(old), "never rotated; log.txt is {} bytes".format(os.path.getsize(new))
+        lines = []
+        for name in (old, new):
+            if os.path.exists(name):  # absent just after a rotation
+                assert os.path.getsize(name) < limit + 50, "{} is too big".format(name)
+                with open(name) as f:
+                    lines += [int(line.split()[-1]) for line in f]
+        assert lines == list(range(lines[0], 500)), "lines lost or out of order"
+
+
+CHECKS = [check_stalled_too_close_stays_dark, check_moving_closer_blinks_again,
+          check_parked_car_logs_sparingly, check_log_rotates]
+
+
 def main(paths):
+    failed = 0
     for path in paths:
         print("=== {} ===".format(path))
         for label, trace in TRACES:
             report(path, label, trace)
+        for check in CHECKS:
+            try:
+                check(path)
+                print("  PASS {}".format(check.__name__))
+            except AssertionError as e:
+                failed += 1
+                print("  FAIL {}: {}".format(check.__name__, e))
+        print()
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or ["code.py"])
+    sys.exit(main(sys.argv[1:] or ["code.py"]))

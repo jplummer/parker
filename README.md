@@ -31,8 +31,10 @@ To build another one, see [`hardware/BOM.md`](hardware/BOM.md) for the parts lis
 
 - `garage-parking-indicator-design.md` — the design doc. State machine, parameters, power strategy, bring-up notes, troubleshooting log.
 - `code.py` — the state machine, written for CircuitPython. Bench-validated; real-garage testing in progress.
-- `boot.py` — enables on-board logging to `log.txt` for runs with no computer attached. See design doc "On-board logging" for how it works and how to get the log back out.
+- `boot.py` — enables on-board logging to `log.txt` for runs with no computer attached. See design doc "On-board logging" for how it works and how to get the log back out. When the log reaches 300 KB it becomes `log-old.txt` and a new one starts.
 - `bench_test.py` — minimal hardware smoke test. Confirms the sensor answers over the STEMMA QT bus and prints distance readings, with no state machine logic. Run this before `code.py` on any new board to isolate hardware problems from logic problems.
+- `replay_test.py` — replays recorded arrivals through `code.py` on a computer, no board needed. Exits with an error if a check fails.
+- `update_parker.py` — puts this folder's code on a Parker that's already set up. See "Updating a Parker" below.
 - `hardware/` — bill of materials and the printable enclosure (parametric CadQuery source, STEP, and STL).
 - `.gitignore` — excludes firmware binaries, compiled libraries, `settings.toml`, and the usual OS/editor cruft.
 
@@ -45,6 +47,17 @@ To build another one, see [`hardware/BOM.md`](hardware/BOM.md) for the parts lis
 5. Swap in the real `code.py` and start testing against an actual car.
 
 Full detail on each step, plus what to do when something goes wrong, is in the design doc.
+
+## Updating a Parker
+
+Plug Parker into a Mac with a USB data cable, keeping clear of the button beside the USB port, then:
+
+```sh
+python3 update_parker.py           # back up, update, and check
+python3 update_parker.py --check   # only compare; changes nothing
+```
+
+An update tests the code, restarts Parker in Safe Mode if its drive is read-only, saves its code and logs to `backup/<date-time>/`, clears the logs on Parker, copies `code.py` and `boot.py`, then restarts and checks them. It stops at the first problem. Calibration isn't affected.
 
 ## License
 

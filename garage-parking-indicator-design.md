@@ -487,6 +487,8 @@ Two things worth knowing before leaving this running for anything longer than an
 
 Even with throttling, a heartbeat every 30 seconds across every idle state adds up over many days between bench visits (order of a few thousand lines a day) — bounded and fine for a few days' round trip, but would want a longer interval or real rotation before treating this as permanently-on for weeks at a stretch.
 
+**Longer interval and rotation, both added 2026-12-26 — not yet tested on hardware.** The log filled the drive after about 8.7 days of logged time: 840 KB, about 90% of it `PARKED_IDLE` lines. Parker kept working, but logging stopped mid-line and new code no longer fit. `READING_LOG_INTERVAL_S` is now 10 minutes instead of 30 seconds; a change of `READING_LOG_DELTA_MM` is still logged right away. When `log.txt` reaches `LOG_MAX_BYTES` (300 KB) it's renamed `log-old.txt`, replacing the previous one, so the two stay around 600 KB and the newest entries always survive. This replaces the "nothing here rotates or caps `log.txt`" warning above. `update_parker.py` backs up and clears both.
+
 ## Next steps
 
 1. Copy both `code.py` and `boot.py` to the board before the next real-garage session, so logging actually captures the run this time.
