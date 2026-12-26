@@ -124,6 +124,8 @@ Fix: both loops now track whether the reading has moved by at least `STALL_DELTA
 
 `STALL_TIMEOUT_S` (20 s) and `STALL_DELTA_MM` (30 mm) are both starting guesses, unvalidated on hardware — same status as the rest of the timing constants in this doc. 20 s was picked to comfortably outlast a driver pausing mid-arrival (garage door, checking mirrors) without making them wait through a long stall before the device gives up and goes dark on a real "parked and walked away."
 
+**Fixed 2026-12-26, confirmed on hardware the same day: too close and still, but blinking again.** `PARKED_WRONG` went back to `TOO_CLOSE` on any too-close reading, moved or not, so the red blink restarted right after going dark. It now also has to have moved by `STALL_DELTA_MM` since going dark.
+
 **Related gap, not fixed here — `LEAVING` has the same shape of problem.** `LEAVING` also polls on `time.sleep(IDLE_POLL_S)`, not `light_sleep()`, so it's awake (if less aggressively than `APPROACHING`/`TOO_CLOSE`) for as long as it sits unresolved — e.g., someone stops a departing car half out of the bay and leaves it there. Same fix shape would apply (a stall check dropping to `PARKED_WRONG`), just not built yet — flagged here rather than silently expanding this session's scope. See Next steps.
 
 **Real-hardware bug, 2026-08-12 — sluggish, unlit arrival after a road trip.** Reported directly from use: after being away for about a week, the device stayed dark well after Jon was already partway into the garage, only showing blue partway in and not settling green until he stopped in the right spot. `log.txt` (14,348 lines, spanning multiple boots) confirms the cause with a clean trace. The session immediately before the trip ran continuously for roughly 4.1 days (`home_mm=1140.0`, startup to final logged line spans about 354,490 seconds) and then the board rebooted — cause unknown, not logged; worth treating as its own open question, see below — landing on `home_mm=1143.0`. That reboot is what caused the symptom:
@@ -488,6 +490,16 @@ Two things worth knowing before leaving this running for anything longer than an
 Even with throttling, a heartbeat every 30 seconds across every idle state adds up over many days between bench visits (order of a few thousand lines a day) — bounded and fine for a few days' round trip, but would want a longer interval or real rotation before treating this as permanently-on for weeks at a stretch.
 
 **Longer interval and rotation, both added 2026-12-26 — not yet tested on hardware.** The log filled the drive after about 8.7 days of logged time: 840 KB, about 90% of it `PARKED_IDLE` lines. Parker kept working, but logging stopped mid-line and new code no longer fit. `READING_LOG_INTERVAL_S` is now 10 minutes instead of 30 seconds; a change of `READING_LOG_DELTA_MM` is still logged right away. When `log.txt` reaches `LOG_MAX_BYTES` (300 KB) it's renamed `log-old.txt`, replacing the previous one, so the two stay around 600 KB and the newest entries always survive. This replaces the "nothing here rotates or caps `log.txt`" warning above. `update_parker.py` backs up and clears both.
+
+## Long uptime
+
+**Clock precision and automatic restart, added 2026-12-26 — not yet tested on hardware.** CircuitPython keeps 22 significant bits of a float, so `time.monotonic()` gets coarser the longer the board stays on: 0.25-second steps after 6 days, 1-second steps after 24, 2-second steps after 48. The 8.7-day log shows the 0.25-second steps, and by then the pause between `TOO_CLOSE` readings was partly collapsing (0.14 seconds apart on average, down from about 0.23). After 48 days, "now plus one second" rounds back down to a time that's already past, `alarm.time.TimeAlarm` raises `ValueError: Time is in the past.`, and `code.py` stops until someone power-cycles the board. That last part comes from reading CircuitPython's source and from `replay_test.py`, whose fake clock now rounds the same way; it hasn't been seen on a board.
+
+`restart_if_due()` restarts the board once it's been up for `RESTART_AFTER_S` (4 days), but only from a quiet moment: `EMPTY_IDLE` with nothing present, `PARKED_IDLE` in tolerance, or `PARKED_WRONG` with nothing moving. Parked counts as well as empty because a car left home during a vacation would otherwise hold off the restart for weeks. Calibration is in non-volatile memory, so it survives, and `classify_boot_state()` works out where things stand. Empty and correctly parked bays normally come back dark. A car parked in the wrong spot gets about 20 seconds of light before it stalls back to dark.
+
+As a backstop, `light_sleep()` falls back to `time.sleep()` if the alarm is refused.
+
+To confirm on hardware: look in the log for a "restarting to reset the clock" line, followed by a new `startup:` line with timestamps starting over near zero.
 
 ## Next steps
 

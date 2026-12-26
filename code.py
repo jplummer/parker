@@ -264,6 +264,15 @@ ACTIVE_POLL_S = 0.15  # how often we sample while actively tracking a car
 # to ~300mm. Still > TOLERANCE_MM (200). Starting guess - see design doc
 # Transitions and Distance parameters, 2026-08-15.
 NEAR_MARGIN_MM = 750
+
+# Restart once Parker has been up this long, the next time nothing is
+# happening. time.monotonic() gets coarser the longer the board stays on:
+# 0.25 s steps after 6 days, which upsets the 0.15 s polling and the red
+# blink, and 2 s steps after 48 days, too coarse for a 1 s sleep. Only a
+# restart sets the clock back to zero. Calibration survives it. Added
+# 2026-12-26 - see design doc "Long uptime".
+RESTART_AFTER_S = 4 * 24 * 60 * 60
+
 BLINK_TICK_S = 0.02  # how finely blink timing is checked between sensor reads
 TOO_CLOSE_BLINK_PERIOD_S = 0.5  # full on/off cycle for "you've gone too far"
 
@@ -509,8 +518,25 @@ def light_sleep(seconds):
     """Pause execution without losing RAM state. Cheaper than staying fully
     awake, much cheaper to resume than deep sleep. See design doc for why
     deep sleep is wrong for a once-a-second poll cadence."""
-    time_alarm = alarm.time.TimeAlarm(monotonic_time=time.monotonic() + seconds)
+    try:
+        time_alarm = alarm.time.TimeAlarm(monotonic_time=time.monotonic() + seconds)
+    except ValueError:
+        # "Time is in the past": the clock is too coarse to add a second to,
+        # after 48 days up. restart_if_due() should prevent that, but an
+        # error here would stop Parker until someone unplugged it.
+        time.sleep(seconds)
+        return
     alarm.light_sleep_until_alarms(time_alarm)
+
+
+def restart_if_due():
+    """Restart the board if it's been up for RESTART_AFTER_S. Call only
+    when nothing is happening: bay empty, or a car sitting still. On the
+    way back up, classify_boot_state() works out which of those it is."""
+    uptime_s = time.monotonic()
+    if uptime_s >= RESTART_AFTER_S:
+        debug("restarting to reset the clock, up {:.1f} days".format(uptime_s / 86400))
+        microcontroller.reset()
 
 
 # ---------------------------------------------------------------------------
@@ -840,12 +866,14 @@ def run():
                 # changed empty-bay view (e.g. the door opening or closing)
                 # gets picked up rather than sticking to a stale value.
                 background_mm = d
+                restart_if_due()
                 light_sleep(IDLE_POLL_S)
 
         elif state == STATE_PARKED_IDLE:
             d = read_distance_mm()
             log_reading("PARKED_IDLE", d)
             if in_tolerance(d, home_mm):
+                restart_if_due()
                 light_sleep(IDLE_POLL_S)
             else:
                 # A single out-of-tolerance reading isn't enough to call
@@ -1206,6 +1234,9 @@ def run():
                     break
                 else:
                     settle_start = None
+                    # The light comes back on for about 20 seconds after
+                    # this one, until the car stalls out as wrong again.
+                    restart_if_due()
                 light_sleep(IDLE_POLL_S)
 
         elif state == STATE_LEAVING:

@@ -18,6 +18,7 @@ readings, or None where the sensor returned nothing.
 The traces are printed for a person to read. The CHECKS at the bottom
 pass or fail on their own, and any failure makes the script exit 1.
 """
+import math
 import os
 import sys
 import tempfile
@@ -30,12 +31,29 @@ class StopSim(Exception):
     """Raised when a trace runs out - ends the replay."""
 
 
+class Restarted(StopSim):
+    """Raised when code.py restarts the board - also ends the replay."""
+
+
+DAY_S = 24 * 60 * 60
+
+
+def board_float(x, bits=22):
+    """Round x down to what the board can hold. CircuitPython keeps 22
+    significant bits of a float (24 inside its C code), so time.monotonic()
+    moves in 0.25 s steps after 6 days up and 2 s steps after 48."""
+    if x == 0:
+        return x
+    step = 2.0 ** (math.frexp(x)[1] - bits)
+    return math.floor(x / step) * step
+
+
 class FakeClock:
     def __init__(self):
         self.t = 0.0
 
     def monotonic(self):
-        return self.t
+        return board_float(self.t)
 
     def sleep(self, s):
         self.t += s
@@ -120,11 +138,18 @@ def install_stubs(readings, read_cost_s=0.05):
     mc = types.ModuleType("microcontroller")
     mc.nvm = bytearray(64)
     mc.cpu = types.SimpleNamespace(reset_reason="ResetReason.POWER_ON")
+
+    def reset():
+        raise Restarted()
+
+    mc.reset = reset
     sys.modules["microcontroller"] = mc
 
     class TimeAlarm:
         def __init__(self, monotonic_time=0):
-            self.monotonic_time = monotonic_time
+            self.monotonic_time = board_float(monotonic_time)
+            if self.monotonic_time < board_float(CLOCK.t, bits=24):
+                raise ValueError("Time is in the past.")  # as the board does
 
     al = types.ModuleType("alarm")
     al.time = types.SimpleNamespace(TimeAlarm=TimeAlarm)
@@ -149,7 +174,7 @@ COLOR_NAMES = {
 }
 
 
-def load(path, readings, home_mm=HOME_MM):
+def load(path, readings, home_mm=HOME_MM, uptime_s=0.0):
     """Load code.py against the stubs without starting it."""
     import struct
 
@@ -159,7 +184,7 @@ def load(path, readings, home_mm=HOME_MM):
     mc = install_stubs(readings)
     mc.nvm[0] = 0xA5
     mc.nvm[1:5] = struct.pack("<f", home_mm)
-    CLOCK.t = 0.0
+    CLOCK.t = uptime_s
 
     source = open(path).read().replace("\nrun()\n", "\n")
     ns = {"__name__": "code"}
@@ -168,12 +193,14 @@ def load(path, readings, home_mm=HOME_MM):
     return ns
 
 
-def replay(path, readings, home_mm=HOME_MM):
-    ns = load(path, readings, home_mm)
+def replay(path, readings, home_mm=HOME_MM, uptime_s=0.0):
+    ns = load(path, readings, home_mm, uptime_s)
     log = []
     ns["debug"] = log.append
     try:
         ns["run"]()
+    except Restarted:
+        log.append("-> (restarted)")
     except StopSim:
         pass
     return log
@@ -228,8 +255,9 @@ STOPS_TOO_CLOSE = [None] * 4 + [2400, 1900, 1500, 1250, 1000, 800]
 SITS_STILL = [700, 704, 697, 702] * 75
 
 
-def transitions(path, readings):
-    return [line for line in replay(path, list(readings)) if line.startswith("->")]
+def transitions(path, readings, uptime_s=0.0):
+    return [line for line in replay(path, list(readings), uptime_s=uptime_s)
+            if line.startswith("->")]
 
 
 def check_stalled_too_close_stays_dark(path):
@@ -280,8 +308,43 @@ def check_log_rotates(path):
         assert lines == list(range(lines[0], 500)), "lines lost or out of order"
 
 
+def check_restarts_when_quiet(path):
+    """After 4 days up, Parker restarts to reset its clock, whether the bay
+    is empty, the car is parked, or the car is parked in the wrong spot."""
+    for label, readings in (("empty bay", [None] * 300),
+                            ("parked car", [1300] * 300),
+                            ("car parked too close", STOPS_TOO_CLOSE + SITS_STILL)):
+        seen = transitions(path, readings, uptime_s=4 * DAY_S - 120)
+        assert seen and seen[-1] == "-> (restarted)", "{}: never restarted".format(label)
+        early = transitions(path, readings)
+        assert "-> (restarted)" not in early, "{}: restarted too soon".format(label)
+
+
+def check_no_restart_mid_arrival(path):
+    """A restart that comes due while a car is arriving waits until it's parked."""
+    arrival = [None] * 4 + [2400, 2000, 1700, 1500] + [1300] * 60
+    seen = transitions(path, arrival, uptime_s=4 * DAY_S - 5)
+    assert seen[-3:] == ["-> CORRECT", "-> PARKED_IDLE", "-> (restarted)"], (
+        "expected to park, then restart, got: {}".format(seen))
+
+
+def check_idle_sleep_survives_long_uptime(path):
+    """If Parker somehow stays up past 48 days, the idle sleep still sleeps
+    instead of stopping the program."""
+    ns = load(path, [], uptime_s=50 * DAY_S + 0.5)
+    try:
+        for _ in range(10):
+            before = CLOCK.t
+            ns["light_sleep"](1.0)
+            assert CLOCK.t - before >= 0.5, "didn't sleep"
+    except ValueError as e:
+        raise AssertionError("the board would stop with: {}".format(e))
+
+
 CHECKS = [check_stalled_too_close_stays_dark, check_moving_closer_blinks_again,
-          check_parked_car_logs_sparingly, check_log_rotates]
+          check_parked_car_logs_sparingly, check_log_rotates,
+          check_restarts_when_quiet, check_no_restart_mid_arrival,
+          check_idle_sleep_survives_long_uptime]
 
 
 def main(paths):
