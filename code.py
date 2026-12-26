@@ -99,6 +99,27 @@
 # the sensor down to catch the floor or moving to a wide-beam ultrasonic
 # would give them a real background for the first time.
 #
+# 2026-12-19: the "stops working until restarted" problem. Every
+# mid-run restart in the logs (log-20260824.txt at 1,186s and at
+# 601,093s, log-20260825.txt at 100,409s) has the same shape: the log
+# stops mid-arrival, between two readings, with no transition and no
+# error, and the next line is a fresh boot with reset_reason=POWER_ON -
+# someone unplugged it. Nothing in this file could have logged what
+# happened, because (a) read_distance_mm() waits on vl53.data_ready with
+# no timeout, so a sensor that stops ranging (glitch on the STEMMA QT
+# bus, a supply dip that resets the VL53L1X but not the board) hangs the
+# whole loop forever with the LED frozen, and (b) any exception -
+# an I2C OSError, say - ends code.py with the traceback going only to
+# the serial console nobody is watching. Fixed three ways, from the
+# inside out: read_distance_mm() now gives up after SENSOR_POLL_LIMIT
+# polls, logs it, and re-initializes the sensor; any uncaught exception
+# is written to log.txt and followed by a reset; and a hardware
+# watchdog resets the board if the loop ever stops feeding it for
+# WATCHDOG_TIMEOUT_S. A periodic "health" line logs uptime, free memory
+# and sensor-fault counts. NOT YET TESTED on hardware. See design doc "Open,
+# unconfirmed - 2026-08-05 - stuck-green after re-taping", which first
+# suspected the data_ready loop.
+#
 # Needs these libraries in CIRCUITPY/lib:
 #   adafruit_vl53l1x.mpy
 #   neopixel.mpy
@@ -108,6 +129,7 @@
 # light sleep. NOT YET TESTED on hardware.
 # See design doc "Calibration".
 
+import gc
 import os
 import struct
 import time
@@ -118,6 +140,16 @@ import board
 import digitalio
 import microcontroller
 import neopixel
+
+try:
+    import traceback
+except ImportError:  # older builds without it - fall back to repr()
+    traceback = None
+
+try:
+    from watchdog import WatchDogMode
+except ImportError:  # no watchdog module on this build - run without one
+    WatchDogMode = None
 
 # ---------------------------------------------------------------------------
 # Tunable parameters - see design doc "Distance parameters" for rationale.
@@ -320,6 +352,9 @@ COLOR_CAL_FAIL = (255, 0, 0)  # three blinks, then stops; "too far" keeps going
 # (was APPROACHING's color pre-2026-08-12). Shared with COLOR_SETTING
 # since 2026-12-26: this one is five quick blinks, only at startup.
 COLOR_LOG_FAIL = (0, 0, 255)
+# Magenta: code.py hit an error it couldn't handle and is about to reset.
+# Not used anywhere else, so seeing it on the wall means exactly that.
+COLOR_FATAL = (255, 0, 255)
 
 # Debug prints. Flip to False once things are working - printing over USB
 # serial has a small cost and isn't needed once the state machine is trusted.
@@ -357,6 +392,34 @@ _log_waiting_bytes = 0
 _log_last_added = 0.0
 
 _log_write_ok = None  # None = untested this boot; True/False after the first attempt
+
+# Sensor fault handling, new 2026-12-19. See the 2026-12-19 note at the
+# top of this file. SENSOR_POLL_LIMIT counts polls of data_ready rather
+# than seconds on purpose: time.monotonic() is a float that loses
+# precision with uptime (readings at 601,093s in log-20260824.txt step
+# by 0.25s), and a deadline that rounds onto "now" would make every read
+# time out. 200 polls at 5ms each is at least 1s - ten times the 100ms
+# timing budget - so a timeout means the sensor has stopped, not that it
+# is slow.
+SENSOR_POLL_LIMIT = 200
+SENSOR_POLL_GAP_S = 0.005
+SENSOR_MAX_RECOVERY_FAILS = 3  # failed re-inits in a row before a full reset
+
+# Hardware watchdog, new 2026-12-19. The board resets itself if the loop
+# goes this long without feeding it - the backstop for any hang the
+# timeout above doesn't cover, including one inside the sensor library
+# itself (its own init waits on data_ready with no timeout either). The
+# longest legitimate gap between feeds is a few seconds (calibration,
+# the 3.5s CORRECT hold), so 30s leaves plenty of room. A watchdog reset
+# shows up on the next boot as reset_reason=...WATCHDOG.
+WATCHDOG_TIMEOUT_S = 30
+
+# After an uncaught exception: how long to blink before resetting.
+# Long enough to see on the wall, and it keeps a permanent fault (sensor
+# unplugged) from turning into a reset every few seconds.
+FATAL_RESET_DELAY_S = 30
+
+HEALTH_LOG_INTERVAL_S = 600  # how often the "health:" line is written
 
 
 def log_line(msg):
@@ -530,11 +593,26 @@ def save_home_distance(mm):
 # ---------------------------------------------------------------------------
 # Hardware setup
 # ---------------------------------------------------------------------------
-i2c = board.STEMMA_I2C()
-vl53 = adafruit_vl53l1x.VL53L1X(i2c)
-vl53.distance_mode = DISTANCE_MODE
-vl53.timing_budget = TIMING_BUDGET_MS
-vl53.start_ranging()
+# The sensor is no longer set up here at import time, 2026-12-19: a
+# missing or unresponsive sensor used to crash code.py before a single
+# line reached log.txt. init_sensor() runs inside main()'s error
+# handling instead, and read_distance_mm() calls it again to recover.
+i2c = None
+vl53 = None
+
+
+def init_sensor():
+    """(Re)create the sensor object and start ranging. Called once at
+    startup and again whenever read_distance_mm() decides the sensor has
+    stopped answering. Raises if the sensor can't be reached."""
+    global i2c, vl53
+    if i2c is None:
+        i2c = board.STEMMA_I2C()
+    vl53 = adafruit_vl53l1x.VL53L1X(i2c)
+    vl53.distance_mode = DISTANCE_MODE
+    vl53.timing_budget = TIMING_BUDGET_MS
+    vl53.start_ranging()
+
 
 pixel = neopixel.NeoPixel(board.NEOPIXEL, 1, brightness=BRIGHTNESS)
 
@@ -564,6 +642,7 @@ def button_released():
 
 def wait_for_release():
     while not button_released():
+        feed_watchdog()  # a button held down for good would otherwise reset the board
         time.sleep(BLINK_TICK_S)
 
 
@@ -588,13 +667,100 @@ def blink(color, times):
         time.sleep(0.15)
 
 
+# Hardware watchdog - see WATCHDOG_TIMEOUT_S. None until start_watchdog()
+# succeeds, so feed_watchdog() is safe to call before then or on a build
+# with no watchdog support.
+_watchdog = None
+
+
+def start_watchdog():
+    global _watchdog
+    if WatchDogMode is None:
+        debug("watchdog: not available on this build")
+        return
+    try:
+        wd = microcontroller.watchdog
+        wd.timeout = WATCHDOG_TIMEOUT_S
+        wd.mode = WatchDogMode.RESET
+        wd.feed()
+        _watchdog = wd
+        debug("watchdog: armed, {}s".format(WATCHDOG_TIMEOUT_S))
+    except Exception as e:  # never let the safety net itself stop the device
+        debug("watchdog: could not start: {!r}".format(e))
+
+
+def feed_watchdog():
+    if _watchdog is not None:
+        _watchdog.feed()
+
+
+def stop_watchdog():
+    """Disarm, so a deliberate stop (Ctrl-C at the desk) doesn't turn
+    into a surprise reset 30s later."""
+    global _watchdog
+    if _watchdog is not None:
+        try:
+            _watchdog.deinit()
+        except Exception:
+            pass
+        _watchdog = None
+
+
+# Sensor fault counters, reported in the "health:" line.
+_sensor_timeouts = 0  # data_ready never came true within SENSOR_POLL_LIMIT polls
+_sensor_errors = 0  # an I2C call raised (OSError, RuntimeError)
+_sensor_recoveries = 0  # successful re-inits after either of the above
+_recovery_fails_in_row = 0
+
+
+class SensorLost(Exception):
+    """The sensor stopped answering and re-initializing it didn't help."""
+
+
+def recover_sensor(reason):
+    """Log what went wrong, then try to bring the sensor back. After
+    SENSOR_MAX_RECOVERY_FAILS failures in a row, give up and raise
+    SensorLost, which main() turns into a logged reset."""
+    global _sensor_recoveries, _recovery_fails_in_row
+    debug("sensor fault: {} - re-initializing".format(reason))
+    try:
+        init_sensor()
+    except Exception as e:
+        _recovery_fails_in_row += 1
+        debug("sensor re-init failed ({}/{}): {!r}".format(
+            _recovery_fails_in_row, SENSOR_MAX_RECOVERY_FAILS, e))
+        if _recovery_fails_in_row >= SENSOR_MAX_RECOVERY_FAILS:
+            raise SensorLost(reason)
+        return
+    _recovery_fails_in_row = 0
+    _sensor_recoveries += 1
+    debug("sensor re-initialized (recovery #{})".format(_sensor_recoveries))
+
+
 def read_distance_mm():
-    """Block until a fresh reading is ready, return distance in mm,
-    or None if no valid target was found."""
-    while not vl53.data_ready:
-        time.sleep(0.005)
-    d_cm = vl53.distance  # library reports centimeters
-    vl53.clear_interrupt()
+    """Wait for a fresh reading, return distance in mm, or None if no
+    valid target was found - or if the sensor stopped answering, in
+    which case it is re-initialized before returning. Every state already
+    treats None as "nothing seen" behind a debounce, so a fault costs one
+    or two missed readings instead of a hung device. See the 2026-12-19
+    note at the top of this file."""
+    global _sensor_timeouts, _sensor_errors
+    feed_watchdog()
+    try:
+        for _ in range(SENSOR_POLL_LIMIT):
+            if vl53.data_ready:
+                break
+            time.sleep(SENSOR_POLL_GAP_S)
+        else:
+            _sensor_timeouts += 1
+            recover_sensor("no data after {} polls".format(SENSOR_POLL_LIMIT))
+            return None
+        d_cm = vl53.distance  # library reports centimeters
+        vl53.clear_interrupt()
+    except (OSError, RuntimeError) as e:
+        _sensor_errors += 1
+        recover_sensor("I2C error {!r}".format(e))
+        return None
     if d_cm is None:
         return None
     return d_cm * 10.0
@@ -695,6 +861,7 @@ def try_calibrate():
             show_color(COLOR_OFF)
             debug("button released before hold threshold - no calibration")
             return False
+        feed_watchdog()
         time.sleep(BLINK_TICK_S)
 
     debug("hold threshold reached, sampling {} readings".format(CAL_SAMPLES))
@@ -718,6 +885,32 @@ def try_calibrate():
     blink(COLOR_CAL_OK, 3)
     wait_for_release()  # or this press would start over
     return True
+
+
+# ---------------------------------------------------------------------------
+# Health logging, new 2026-12-19
+# ---------------------------------------------------------------------------
+_last_health_time = None
+
+
+def log_health(state, force=False):
+    """One line every HEALTH_LOG_INTERVAL_S saying the loop is alive and
+    how it's doing. If the device ever stops again, the last health line
+    brackets when, and the counters say whether the sensor had been
+    struggling first. A free-memory number that falls line after line
+    would point at a leak; a flat one rules it out."""
+    global _last_health_time
+    now = time.monotonic()
+    if not force and _last_health_time is not None and \
+            now - _last_health_time < HEALTH_LOG_INTERVAL_S:
+        return
+    _last_health_time = now
+    gc.collect()
+    mem_free = gc.mem_free() if hasattr(gc, "mem_free") else None
+    debug("health: uptime={:.0f}s state={} mem_free={} sensor_timeouts={} "
+          "sensor_errors={} sensor_recoveries={}".format(
+              now, state, mem_free, _sensor_timeouts, _sensor_errors,
+              _sensor_recoveries))
 
 
 # ---------------------------------------------------------------------------
@@ -913,7 +1106,11 @@ def run():
         )
     )
 
+    log_health(state, force=True)
+
     while True:
+        feed_watchdog()
+        log_health(state)
         # Calibration can happen from any idle moment, regardless of state.
         if button_pressed():
             if try_calibrate():
@@ -1420,7 +1617,49 @@ def run():
                 wait(IDLE_POLL_S)
 
 
-try:
-    run()
-finally:
-    save_log()  # Ctrl-C over USB, or an error: keep what led up to it
+def log_fatal(e):
+    """Write an uncaught exception to log.txt as one line. Before
+    2026-12-19 a traceback went only to the serial console, which is
+    never connected on the wall."""
+    text = None
+    if traceback is not None:
+        try:
+            text = "".join(traceback.format_exception(e))
+        except Exception:
+            text = None
+    if not text:
+        text = repr(e)
+    debug("FATAL: " + text.strip().replace("\n", " | "))
+
+
+def main():
+    try:
+        start_watchdog()
+        init_sensor()
+        run()
+    except KeyboardInterrupt:
+        # Ctrl-C at the desk: stop cleanly into the REPL, no reset.
+        stop_watchdog()
+        save_log()  # keep what led up to it
+        raise
+    except Exception as e:
+        # Anything else would otherwise end code.py and leave the device
+        # sitting dead until someone power-cycles it - the exact symptom
+        # this exists to fix. Log it, show it, start over.
+        stop_watchdog()  # the blink below runs longer than the timeout
+        log_fatal(e)
+        debug("resetting in {}s".format(FATAL_RESET_DELAY_S))
+        end = time.monotonic() + FATAL_RESET_DELAY_S
+        while time.monotonic() < end:
+            blink(COLOR_FATAL, 1)
+            time.sleep(0.7)
+        # GPIO0 is also the chip's bootloader-select pin; resetting while
+        # it's held would land in the ROM bootloader instead of
+        # CircuitPython. Wait for it to be released first. See boot.py.
+        while button_pressed():
+            time.sleep(0.1)
+        save_log()  # log lines wait in memory; write them before the reset
+        microcontroller.reset()
+
+
+main()
