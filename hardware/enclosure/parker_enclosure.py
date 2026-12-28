@@ -171,7 +171,7 @@ LABEL_TEXT, LABEL_FONT, LABEL_SIZE = "#6/M3", "DIN Alternate", 6.0
 # multiples of LAYER_H so the pocket top lands on a layer boundary.
 MAGNETS = True
 MAG_D, MAG_H = 8.3, 2.2         # pocket: 0.3 mm over diameter, 0.2 mm headroom
-MAG_FLOOR = 0.6                 # plastic between magnet and the steel
+MAG_FLOOR = 0.4                 # plastic between magnet and the steel (2 layers)
 MAG_RING_T = 0.6                # printed over the magnet's edge after the pause (3 layers)
 # solid lid over each magnet (0): its first layer bridges the pocket, held all
 # round. The v9 open ring (6.0, covering 1 mm of the magnet's edge) left a
