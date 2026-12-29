@@ -29,9 +29,9 @@ The boards and the case snap together, so no other screws are needed.
 
 | Qty | Part | File | Material |
 |---|---|---|---|
-| 1 | Front | [`enclosure/parker-front.stl`](enclosure/parker-front.stl) | White or natural PETG, so the LED shows |
-| 1 | Back | [`enclosure/parker-back.stl`](enclosure/parker-back.stl) | PETG: the latch flexes, and PLA creeps in a warm garage |
-| 1 | Button cap | [`enclosure/parker-button.stl`](enclosure/parker-button.stl) | PETG, any color |
+| 1 | Front | [`enclosure/parker-front.stl`](enclosure/parker-front.stl) | PETG or PCTG in grey, white or natural, so the LED shows |
+| 1 | Back | [`enclosure/parker-back.stl`](enclosure/parker-back.stl) | PETG or PCTG: the latch flexes, and PLA creeps in a warm garage |
+| 1 | Button cap | [`enclosure/parker-button.stl`](enclosure/parker-button.stl) | PETG or PCTG, any color |
 
 Under 15 g of filament for all three. See [`enclosure/README.md`](enclosure/README.md) for print settings and assembly.
 
