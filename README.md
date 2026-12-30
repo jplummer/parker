@@ -6,13 +6,13 @@ Originally scoped as a possible MakerWorld crowdsource project, and simpler than
 
 ## Status
 
-Every state and edge in the state machine has been confirmed on real hardware through desk testing. Real-garage testing against an actual car is the current milestone — `code.py` can now log to an on-board file so it can run untethered, taped to a wall, with nothing plugged in to watch.
+Parker works in a garage with an actual car, running in a printed case. A second Parker is waiting on its microcontroller board. Still open: noticing the car from farther away, so green comes on sooner, and whether a battery could power it.
 
 See [`garage-parking-indicator-design.md`](garage-parking-indicator-design.md) for the full design doc: state machine, distance parameters, power strategy trade-offs, and a running bring-up/troubleshooting log. That doc is the source of truth for how and why this thing works the way it does — this README is just the front door.
 
 ## How it works
 
-The device sits in the garage watching for a car. With the car parked exactly where you want it, press the button and hold it until the light blinks. It shows blue while Parker measures, for about three seconds. Green blinks mean it saved the distance; red blinks mean it didn't, so try again. Let go early and nothing changes. Until a distance is set, it blinks blue every few seconds. After that, it stays low-power while the bay is empty or the car's correctly parked, wakes up as a car approaches, and gives feedback for three situations: approaching, correctly parked, and parked too far.
+The device sits in the garage watching for a car. With the car parked exactly where you want it, press the button and hold it until the light blinks. It shows blue while Parker measures, for about three seconds. Green blinks mean it saved the distance; red blinks mean it didn't, so try again. Let go early and nothing changes. Until a distance is set, it blinks blue every few seconds. After that, it stays low-power while the bay is empty or the car's correctly parked, and wakes up as a car approaches. Green means Parker sees the car, yellow means it's getting close, steady red means stop, and blinking red means it's too far in. Once the car is parked, the light goes out.
 
 A future version replaces the single status LED with a row of LEDs that converge as the car gets closer, going solid green once it's in the right spot. Not built yet — see the design doc's next-steps section.
 
@@ -30,7 +30,7 @@ To build another one, see [`hardware/BOM.md`](hardware/BOM.md) for the parts lis
 ## Repo contents
 
 - `garage-parking-indicator-design.md` — the design doc. State machine, parameters, power strategy, bring-up notes, troubleshooting log.
-- `code.py` — the state machine, written for CircuitPython. Bench-validated; real-garage testing in progress.
+- `code.py` — the state machine, written for CircuitPython. Tested in a garage with an actual car.
 - `boot.py` — enables on-board logging to `log.txt` for runs with no computer attached. See design doc "On-board logging" for how it works and how to get the log back out. When the log reaches 300 KB it becomes `log-old.txt` and a new one starts.
 - `bench_test.py` — minimal hardware smoke test. Confirms the sensor answers over the STEMMA QT bus and prints distance readings, with no state machine logic. Run this before `code.py` on any new board to isolate hardware problems from logic problems.
 - `replay_test.py` — replays recorded arrivals through `code.py` on a computer, no board needed. Exits with an error if a check fails.
