@@ -27,12 +27,24 @@ import types
 HOME_MM = 1308.0  # what the log's device was calibrated to
 
 
-class StopSim(Exception):
-    """Raised when a trace runs out - ends the replay."""
+class StopSim(BaseException):
+    """Raised when a trace runs out - ends the replay. A BaseException,
+    not an Exception, so code.py's catch-all error handler in main()
+    lets it through instead of treating it as a crash."""
+
+
+# Readings that stand for a sensor fault rather than a distance, for
+# traces that test the 2026-12-19 recovery path.
+HANG = "hang"  # data_ready never comes true for this reading
+I2C_ERROR = "i2c_error"  # the I2C read raises OSError
 
 
 class Restarted(StopSim):
     """Raised when code.py restarts the board - also ends the replay."""
+
+
+class WatchdogBite(StopSim):
+    """Raised when the watchdog restarts the board because it went unfed."""
 
 
 DAY_S = 24 * 60 * 60
@@ -51,16 +63,21 @@ def board_float(x, bits=22):
 class FakeClock:
     def __init__(self):
         self.t = 0.0
+        self.watchdog = None
 
     def monotonic(self):
         return board_float(self.t)
 
     def sleep(self, s):
         self.t += s
+        dog = self.watchdog
+        if dog and dog.mode == "RESET" and self.t - dog.fed_at > dog.timeout:
+            raise WatchdogBite()
 
 
 CLOCK = FakeClock()
 COLOR_LOG = []
+SENSOR_INITS = []  # fake-clock times the sensor was (re)initialized
 READ_TIMES = []  # when each distance reading was taken
 
 
@@ -72,25 +89,52 @@ def install_stubs(readings, read_cost_s=0.05, presses=(), pin_alarm_works=True):
     sys.modules["time"] = t
 
     it = iter(readings)
+    pending = []  # the reading data_ready has already peeked at
+
+    def peek():
+        if not pending:
+            try:
+                pending.append(next(it))
+            except StopIteration:
+                raise StopSim()
+        return pending[0]
 
     class VL53L1X:
         def __init__(self, i2c):
             self.distance_mode = 2
             self.timing_budget = 100
+            SENSOR_INITS.append(round(CLOCK.t, 2))
+            if pending and pending[0] == HANG:
+                pending.pop(0)  # re-initializing is what clears a hang
 
         @property
         def data_ready(self):
+            d = peek()
+            if d == HANG:
+                CLOCK.t += 0.001  # the I2C round trip
+                return False  # never ready; code.py has to give up
+            if d == I2C_ERROR:
+                pending.pop(0)
+                raise OSError(116)  # ETIMEDOUT, what a stuck bus gives
             return True
 
         @property
         def distance(self):
-            try:
-                d = next(it)
-            except StopIteration:
-                raise StopSim()
+            peek()
+            d = pending.pop(0)
             CLOCK.t += read_cost_s
             READ_TIMES.append(CLOCK.t)
             return None if d is None else d / 10.0  # library reports cm
+
+        def _read_register(self, address, length=1):
+            """What the sensor says about a miss: weak signal (4), 1812 mm
+            measured anyway, signal 24, daylight 400."""
+            block = bytearray(17)
+            block[0] = 4
+            block[7:9] = (50).to_bytes(2, "big")  # code.py multiplies by 8
+            block[13:15] = (1812).to_bytes(2, "big")
+            block[15:17] = (3).to_bytes(2, "big")
+            return block[:length]
 
         def clear_interrupt(self):
             pass
@@ -158,11 +202,27 @@ def install_stubs(readings, read_cost_s=0.05, presses=(), pin_alarm_works=True):
     mc.nvm = bytearray(64)
     mc.cpu = types.SimpleNamespace(reset_reason="ResetReason.POWER_ON")
 
+    class Watchdog:
+        """Like the board's: once armed there's no turning it off. It has
+        no deinit(), found on the board 2026-12-30."""
+        timeout = None
+        mode = None
+        fed_at = 0.0
+
+        def feed(self):
+            self.fed_at = CLOCK.t
+
+    mc.watchdog = CLOCK.watchdog = Watchdog()
+
     def reset():
         raise Restarted()
 
     mc.reset = reset
     sys.modules["microcontroller"] = mc
+
+    wd = types.ModuleType("watchdog")
+    wd.WatchDogMode = types.SimpleNamespace(RESET="RESET", RAISE="RAISE")
+    sys.modules["watchdog"] = wd
 
     class TimeAlarm:
         def __init__(self, monotonic_time=0):
@@ -220,20 +280,26 @@ def load(path, readings, home_mm=HOME_MM, uptime_s=0.0, **stub_options):
     import struct
 
     for name in ("time", "adafruit_vl53l1x", "board", "neopixel", "digitalio",
-                 "microcontroller", "alarm"):
+                 "microcontroller", "alarm", "watchdog"):
         sys.modules.pop(name, None)
     mc = install_stubs(readings, **stub_options)
     if home_mm is not None:
         mc.nvm[0] = 0xA5
         mc.nvm[1:5] = struct.pack("<f", home_mm)
     CLOCK.t = uptime_s
+    del SENSOR_INITS[:]
 
     source = open(path).read()
-    for start in (START, "\nrun()\n"):  # the second is code.py before 2026-12-26
+    # main() is code.py from 2026-12-19 on; the others are older versions.
+    for start in ("\nmain()\n", START, "\nrun()\n"):
         source = source.replace(start, "\n")
     ns = {"__name__": "code"}
     exec(compile(source, path, "exec"), ns)
     ns["LOG_TO_FILE"] = False  # don't write log.txt on a dev machine
+    if "init_sensor" in ns:
+        # From 2026-12-19 main() sets up the sensor before run(); do it
+        # here so checks that call run() directly still work.
+        ns["init_sensor"]()
     return ns
 
 
@@ -241,8 +307,11 @@ def replay(path, readings, home_mm=HOME_MM, uptime_s=0.0):
     ns = load(path, readings, home_mm, uptime_s)
     log = []
     ns["debug"] = log.append
+    # Versions from 2026-12-19 on set up the sensor and error handling
+    # in main(); older ones did it at import and start at run().
+    entry = ns["main"] if "main" in ns else ns["run"]
     try:
-        ns["run"]()
+        entry()
     except Restarted:
         log.append("-> (restarted)")
     except StopSim:
@@ -254,7 +323,8 @@ def report(path, label, readings, home_mm=HOME_MM):
     log = replay(path, list(readings), home_mm)
     print("  {}".format(label))
     for line in log:
-        if "->" in line or line.startswith("idle trace"):
+        if ("->" in line or line.startswith("idle trace")
+                or line.startswith("sensor") or line.startswith("FATAL")):
             print("      {}".format(line))
     shown, seq = None, []
     for _, c in COLOR_LOG:
@@ -289,6 +359,15 @@ TRACES = [
     # Arrival that keeps going well past home.
     ("arrival that overshoots",
      [None] * 4 + [2400, 1900, 1500, 1250, 1000, 800] + [700] * 40),
+    # 2026-12-19: the sensor stops answering mid-arrival, the shape every
+    # unexplained restart in the logs has. Before that date this hung
+    # forever inside read_distance_mm() - the replay never returns. Now
+    # it should log the fault, re-initialize, and carry on to CORRECT.
+    ("sensor stops answering mid-arrival",
+     [None] * 4 + [2400, 1900, 1500, HANG, 1250, 1240] + [1230] * 40),
+    # Same, but the I2C read itself fails instead of going quiet.
+    ("I2C error mid-arrival",
+     [None] * 4 + [2400, 1900, I2C_ERROR, 1500, 1250, 1240] + [1230] * 40),
 ]
 
 
@@ -356,7 +435,7 @@ def check_log_rotates(path):
 def check_restarts_when_quiet(path):
     """After 4 days up, Parker restarts to reset its clock, whether the bay
     is empty, the car is parked, or the car is parked in the wrong spot."""
-    for label, readings in (("empty bay", [None] * 300),
+    for label, readings in (("empty bay", [None] * 1500),
                             ("parked car", [1300] * 300),
                             ("car parked too close", STOPS_TOO_CLOSE + SITS_STILL)):
         seen = transitions(path, readings, uptime_s=4 * DAY_S - 120)
@@ -515,26 +594,99 @@ def check_log_waits_for_quiet(path):
 
 def check_log_saved_when_stopping(path):
     """Ctrl-C, an error, or the scheduled restart loses nothing."""
-    assert START in open(path).read(), "code.py doesn't save the log when it stops"
+    source = open(path).read()
+    has_main = "\ndef main():" in source  # code.py from 2026-12-19 on
+    assert has_main or START in source, "code.py doesn't save the log when it stops"
+
+    def stop_with(ns, exc):
+        def stopping():
+            ns["debug"]("last words")
+            raise exc
+        ns["run"] = stopping
+        try:
+            if has_main:
+                ns["main"]()
+            else:
+                exec(START, ns)
+        except (KeyboardInterrupt, StopSim):
+            pass
+        return open(ns["LOG_PATH"]).read()
+
     with tempfile.TemporaryDirectory() as folder:
         ns, _, _ = log_to_folder(path, folder, [1300] * 5)
-
-        def interrupted():
-            ns["debug"]("last words")
-            raise KeyboardInterrupt()
-
-        ns["run"] = interrupted
-        try:
-            exec(START, ns)
-        except KeyboardInterrupt:
-            pass
-        assert "last words" in open(ns["LOG_PATH"]).read(), "lost on Ctrl-C"
+        assert "last words" in stop_with(ns, KeyboardInterrupt()), "lost on Ctrl-C"
+    if has_main:
+        # An error: logged with its traceback, then a reset.
+        with tempfile.TemporaryDirectory() as folder:
+            ns, _, _ = log_to_folder(path, folder, [1300] * 5)
+            text = stop_with(ns, OSError(5))
+            assert "last words" in text and "FATAL:" in text, "error not logged"
     with tempfile.TemporaryDirectory() as folder:
         _, _, text = log_to_folder(path, folder, [1300] * 50, uptime_s=5 * DAY_S)
         assert "restarting to reset the clock" in text, "lost on the scheduled restart"
 
 
-CHECKS = [check_stalled_too_close_stays_dark, check_moving_closer_blinks_again,
+def check_error_saved_before_blinking(path):
+    """After a crash Parker blinks for 30 s, and someone may well unplug
+    it then. The error has to be on the drive before the first blink."""
+    with tempfile.TemporaryDirectory() as folder:
+        ns, _, _ = log_to_folder(path, folder, [1300] * 5)
+        if "main" not in ns:
+            return  # older versions didn't catch errors at all
+
+        def crash():
+            raise OSError(5)
+
+        def unplugged(*args):
+            raise StopSim()
+
+        ns.update(run=crash, blink=unplugged)
+        try:
+            ns["main"]()
+        except StopSim:
+            pass
+        assert "FATAL:" in open(ns["LOG_PATH"]).read(), "unplugging mid-blink loses the error"
+
+
+def check_crash_restarts_itself(path):
+    """After a crash Parker blinks, then restarts itself, and waits as long
+    as the button is down: restarting then would start the bootloader. The
+    watchdog must not cut in on either."""
+    for label, presses in (("button up", ()), ("button held", [(0, 100)])):
+        ns = load(path, [1300] * 5, presses=presses)
+        if "main" not in ns:
+            return  # older versions didn't catch errors at all
+
+        def crash():
+            raise OSError(5)
+
+        ns.update(run=crash, debug=lambda msg: None)
+        try:
+            ns["main"]()
+        except WatchdogBite:
+            raise AssertionError("{}: watchdog cut in after {:.0f} s".format(label, CLOCK.t))
+        except Restarted:
+            assert CLOCK.t >= (100 if presses else 30), "{}: restarted early".format(label)
+
+
+def check_empty_bay_polled_often(path):
+    """With the bay empty, a car is noticed within about a third of a second."""
+    replay(path, [None] * 200)
+    gaps = [b - a for a, b in zip(READ_TIMES[5:], READ_TIMES[6:])]
+    assert max(gaps) <= 0.35, "{:.2f} s between looks".format(max(gaps))
+
+
+def check_misses_say_why(path):
+    """A miss is logged with the sensor's reason, both in the run-up to an
+    arrival and during it."""
+    log = replay(path, [None] * 4 + [2400, None, 1900] + [1300] * 40)
+    trace = [line for line in log if line.startswith("idle trace")][0]
+    assert trace.count("None/4/1812/24/400") == 3, trace  # startup used the first
+    assert "APPROACHING d=None/4/1812/24/400" in log, "no reason during the arrival"
+
+
+CHECKS = [check_crash_restarts_itself, check_error_saved_before_blinking, check_empty_bay_polled_often,
+          check_misses_say_why, check_stalled_too_close_stays_dark, check_moving_closer_blinks_again,
           check_parked_car_logs_sparingly, check_log_rotates,
           check_restarts_when_quiet, check_no_restart_mid_arrival,
           check_idle_sleep_survives_long_uptime,
