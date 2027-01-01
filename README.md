@@ -6,7 +6,7 @@ Originally scoped as a possible MakerWorld crowdsource project, and simpler than
 
 ## Status
 
-Parker works in a garage with an actual car, running in a printed case. A second Parker is waiting on its microcontroller board. Still open: noticing the car from farther away, so green comes on sooner, and whether a battery could power it.
+Parker works in a garage with an actual car, running in a printed case. A second Parker is assembled and still needs its software. Still open: noticing the car from farther away, so green comes on sooner, and whether a battery could power it.
 
 See [`garage-parking-indicator-design.md`](garage-parking-indicator-design.md) for the full design doc: state machine, distance parameters, power strategy trade-offs, and a running bring-up/troubleshooting log. That doc is the source of truth for how and why this thing works the way it does — this README is just the front door.
 

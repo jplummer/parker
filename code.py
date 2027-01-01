@@ -11,7 +11,7 @@
 # -> LEAVING and before every path into CORRECT plus a CORRECT rework to
 # keep sensing during its green-hold, a new PARKED_WRONG state (2026-08-05)
 # for a car left too-close or short-of-home so it goes dark instead of
-# polling awake forever, and (2026-08-12, NOT YET RE-TESTED on hardware)
+# polling awake forever, and (2026-08-12, since used in the garage)
 # a fix for booting blind into PARKED_IDLE regardless of where the car
 # actually was - now takes one real reading at startup and classifies the
 # starting state from it - and a four-color live display scheme (same
@@ -19,9 +19,9 @@
 # you") -> yellow ("you're getting close", new GETTING_CLOSE state) ->
 # red ("stop here") -> blinking red ("you've gone too far"). The display
 # is live throughout, decoupled from SETTLE_DEBOUNCE_S, which still only
-# gates the formal CORRECT state's hold/logging/power posture. NOT YET
-# RE-TESTED on hardware. Distance parameters below are still unvalidated
-# starting guesses pending real car testing.
+# gates the formal CORRECT state's hold/logging/power posture. The
+# colors were confirmed on a 2026-08-14 walk test and have been used in
+# the garage since.
 #
 # 2026-08-14: a real test drive produced no log.txt at all, with every
 # debug() file write failing silently (the old bare except OSError: pass
@@ -116,7 +116,8 @@
 # is written to log.txt and followed by a reset; and a hardware
 # watchdog resets the board if the loop ever stops feeding it for
 # WATCHDOG_TIMEOUT_S. A periodic "health" line logs uptime, free memory
-# and sensor-fault counts. NOT YET TESTED on hardware. See design doc "Open,
+# and sensor-fault counts. Bench-tested 2026-12-30 (sensor cable pulled,
+# forced crash); NOT YET TESTED in the garage. See design doc "Open,
 # unconfirmed - 2026-08-05 - stuck-green after re-taping", which first
 # suspected the data_ready loop.
 #
@@ -134,8 +135,8 @@
 #
 # 2026-12-26: setting the distance shows blue from the moment the button
 # is pressed until it's done: hold until it blinks. The button now wakes
-# light sleep. NOT YET TESTED on hardware.
-# See design doc "Calibration".
+# light sleep. The button and lights work on hardware (2026-12-26); waking
+# by button on wall power is NOT YET TESTED. See design doc "Calibration".
 
 import gc
 import os

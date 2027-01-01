@@ -1,6 +1,6 @@
 # Garage Parking Indicator — Design Doc
 
-Status: real-garage testing surfaced a noise-oscillation bug (green/red flicker with no movement) — diagnosed and fixed by reasoning through the code, but not yet re-validated on hardware. On-board logging exists but hasn't actually been deployed to a real test yet. Both need to go on the board together for the next session. See Transitions, Bench validation status, and On-board logging.
+Status, 2026-12-31: Parker works in the garage, in its printed case. Open problem: on some arrivals the sensor sees the car late, so the light first comes on red. The garage Parker now has the hang fixes, faster checking of the empty bay, and a logged reason for every missed reading. Those are bench-tested but not yet tried in the garage. A second Parker is assembled and still needs its software. See Transitions, 2026-12-19 and 2026-12-30, and Next steps 32-33. The updates below are history.
 
 Update, 2026-08-05: device mounted in the real garage (screws had arrived). Logging (`boot.py`) still not deployed this session either — planned for after today's use. Two new issues surfaced during install, both open and unconfirmed — see Transitions. `CORRECT_HOLD_S` reduced from 5 s to 3.5 s. Also added a new `PARKED_WRONG` state so a car left too-close or short-of-home goes dark and low-power instead of polling fast and staying awake forever — reasoned from the code, not yet tested on hardware. See Transitions and Next steps.
 
@@ -9,7 +9,7 @@ Update, 2026-08-18: real driving feedback (two trips, home_mm finally correct) -
 Update, 2026-08-17: diagnosed "I don't think it noticed me" from a real return-from-trip log. Not a state-machine bug, and not stale code either (confirmed on-device: the background redesign is deployed and running) — `home_mm` was simply still the 2026-08-14 desk value the entire time, never set for the real garage. Separately, `home_mm` got corrupted to `None` at the very end of the log, most likely from handling the board while plugging it in to retrieve the log itself, not a deliberate recalibration — the calibration button sits right next to the USB-C connector and appears to trigger from plugging in alone. Device currently has no `home_mm` saved at all. See Transitions and Next steps 20-23 for the recovery plan.
 Update, 2026-12-26: setting the distance now lights up from the moment the button is pressed, and stays lit until the result: hold until it blinks. The first try in the garage failed because `code.py` had been partly wiped, probably by a power cut during a log write, so logging now writes far less often. The second version was installed the same day and the button works. See Calibration, On-board logging, and Next steps 28-29.
 
-Last updated: 2026-12-26
+Last updated: 2026-12-31
 
 ## Project brief
 
